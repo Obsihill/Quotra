@@ -6,7 +6,6 @@ permissions:
   contents: write
 jobs:
   release:
-    if: vars.QUOTRA_SIGNED_RELEASES == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -24,46 +23,28 @@ jobs:
           if ($installer.ExitCode -ne 0) { throw "Inno Setup installation failed with exit code $($installer.ExitCode)." }
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (-not (Test-Path -LiteralPath $compiler)) { throw 'Inno Setup compiler was not installed.' }
-      - name: Build and sign installer
+      - name: Build and verify unsigned installer
         shell: pwsh
-        env:
-          PFX_BASE64: ${{ secrets.QUOTRA_SIGNING_PFX_BASE64 }}
-          PFX_PASSWORD: ${{ secrets.QUOTRA_SIGNING_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path rust/crates/quotra-widget/Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches[0].Groups[1].Value
           if ($env:GITHUB_REF_NAME -cne "rust-v$version") { throw 'Tag must match the Cargo package version.' }
           $payload = Join-Path $env:RUNNER_TEMP 'quotra-payload'
           ./rust/tools/release/build-windows-payload.ps1 -OutputDirectory $payload
-          $runtime = Join-Path $payload 'WindowsAppRuntimeInstall.exe'
-          Invoke-WebRequest -Uri 'https://aka.ms/windowsappsdk/2.7/2.7.2/windowsappruntimeinstall-x64.exe' -OutFile $runtime
-          $runtimeSignature = Get-AuthenticodeSignature -LiteralPath $runtime
-          if ($runtimeSignature.Status -ne 'Valid' -or $runtimeSignature.SignerCertificate.Subject -notmatch '(?:^|, )CN=Microsoft Corporation(?:,|$)') { throw 'Windows App Runtime signature validation failed.' }
-          $cert = Join-Path $env:RUNNER_TEMP 'quotra-signing.pfx'
-          if (-not $env:PFX_BASE64) { throw 'Configure the Quotra signing certificate first.' }
-          try {
-            [IO.File]::WriteAllBytes($cert,[Convert]::FromBase64String($env:PFX_BASE64))
-            $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
-            $sign = (Get-ChildItem $sdk -Filter signtool.exe -Recurse | Where-Object DirectoryName -like '*\x64' | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-            function Sign-Quotra([string]$File) {
-              & $sign sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $cert /p $env:PFX_PASSWORD $File
-              if ($LASTEXITCODE -ne 0) { throw 'Signing failed.' }
-              & $sign verify /pa $File
-              if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed.' }
-            }
-            Sign-Quotra (Join-Path $payload 'quotra-widget.exe')
-            $out = Join-Path $PWD 'artifacts/rust-installer'
-            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-            & $iscc "/DAppVersion=$version" "/DPublishDir=$payload" "/O$out" packaging/windows/QuotraRust.iss
-            if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
-            $installer = Join-Path $out "Quotra-Rust-Setup-$version-win-x64.exe"
-            Sign-Quotra $installer
-            ./rust/tools/release/verify-rust-installer.ps1 -Installer $installer
-          } finally {
-            Remove-Item -LiteralPath $cert -Force -ErrorAction SilentlyContinue
-          }
+          ./rust/tools/release/get-windows-runtime.ps1 -OutputFile (Join-Path $payload 'WindowsAppRuntimeInstall.exe')
+          $out = Join-Path $PWD 'artifacts/rust-installer'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          & $iscc "/DAppVersion=$version" "/DPublishDir=$payload" "/O$out" packaging/windows/QuotraRust.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+          $installer = Join-Path $out "Quotra-Rust-Setup-$version-win-x64.exe"
+          ./rust/tools/release/verify-rust-installer.ps1 -Installer $installer
+          $hash = (Get-FileHash -LiteralPath $installer).Hash
+          "$hash  $([IO.Path]::GetFileName($installer))" | Set-Content (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/rust-installer/Quotra-Rust-Setup-*-win-x64.exe
+          make_latest: false
+          files: |
+            artifacts/rust-installer/Quotra-Rust-Setup-*-win-x64.exe
+            artifacts/rust-installer/SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
