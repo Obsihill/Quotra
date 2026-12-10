@@ -42,7 +42,7 @@ jobs:
           "$hash  $([IO.Path]::GetFileName($installer))" | Set-Content (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
       - uses: softprops/action-gh-release@v2
         with:
-          make_latest: false
+          make_latest: true
           files: |
             artifacts/rust-installer/Quotra-Rust-Setup-*-win-x64.exe
             artifacts/rust-installer/SHA256SUMS.txt
