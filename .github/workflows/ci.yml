@@ -14,6 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install signed Windows App Runtime
+        shell: pwsh
+        run: ./rust/tools/release/get-windows-runtime.ps1 -OutputFile (Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall.exe') -Install
       - name: Test Rust widget
         shell: pwsh
         run: |
@@ -40,6 +43,19 @@ jobs:
             throw 'Windows release payload smoke test timed out.'
           }
           if ($app.ExitCode -ne 0) { throw "Windows release payload smoke test failed: $($app.ExitCode)." }
+      - name: Exercise installer upgrade and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $payload = Join-Path $env:RUNNER_TEMP 'quotra-rust-payload'
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall.exe') $payload
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Inno Setup is missing from the Windows runner.' }
+          foreach ($version in @('0.0.1', '0.0.2')) {
+            & $iscc "/DAppVersion=$version" "/DPublishDir=$payload" "/O$env:RUNNER_TEMP" packaging/windows/QuotraRust.iss
+            if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed for $version." }
+          }
+          ./rust/tools/release/verify-rust-installer.ps1 -Installer (Join-Path $env:RUNNER_TEMP 'Quotra-Rust-Setup-0.0.2-win-x64.exe') -PreviousInstaller (Join-Path $env:RUNNER_TEMP 'Quotra-Rust-Setup-0.0.1-win-x64.exe')
   build:
     runs-on: windows-2025
     steps:
