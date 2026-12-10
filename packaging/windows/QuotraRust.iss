@@ -24,6 +24,7 @@ VersionInfoVersion={#AppVersion}.0
 UninstallDisplayIcon={app}\quotra-widget.exe
 
 [Files]
+Source: "..\..\rust\tools\release\notify-update.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "WindowsAppRuntimeInstall.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PublishDir}\WindowsAppRuntimeInstall.exe"; Flags: dontcopy
 
