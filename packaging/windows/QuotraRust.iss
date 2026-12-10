@@ -26,9 +26,9 @@ UninstallDisplayIcon={app}\quotra-widget.exe
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "WindowsAppRuntimeInstall.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PublishDir}\WindowsAppRuntimeInstall.exe"; Flags: dontcopy
-Source: "..\..\rust\tools\release\check-update.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
+Type: files; Name: "{app}\check-update.ps1"
 Type: files; Name: "{app}\QuotraWinUI.exe"
 
 [Icons]
