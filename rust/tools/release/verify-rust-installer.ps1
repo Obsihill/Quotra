@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Installer, [string]$PreviousInstaller, [switch]$FromLegacy)
+param([Parameter(Mandatory)][string]$Installer, [string]$PreviousInstaller)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP) {
     throw 'Run this installation test on a disposable Windows CI runner.'
@@ -18,20 +18,12 @@ function Invoke-CheckedProcess([string]$File, [string[]]$Arguments, [int]$Second
 
 $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"")
 try {
-    if ($FromLegacy -and -not $PreviousInstaller) { throw 'A C# installer is required.' }
     $initial = if ($PreviousInstaller) { $PreviousInstaller } else { $Installer }
     Invoke-CheckedProcess (Resolve-Path -LiteralPath $initial).Path $installArgs 240
-    $legacyExe = Join-Path $target 'QuotraWinUI.exe'
-    if ($FromLegacy) {
-        if (-not (Test-Path -LiteralPath $legacyExe)) { throw 'The C# executable was not installed.' }
-        if (Test-Path -LiteralPath $exe) { throw 'The initial installer already contains Rust.' }
-    } else {
-        Invoke-CheckedProcess $exe @('--smoke-test') 60
-    }
+    Invoke-CheckedProcess $exe @('--smoke-test') 60
     $marker = Join-Path $target 'upgrade-marker.txt'
     Set-Content -LiteralPath $marker -Value 'keep'
     Invoke-CheckedProcess (Resolve-Path -LiteralPath $Installer).Path $installArgs 240
-    if ($FromLegacy -and (Test-Path -LiteralPath $legacyExe)) { throw 'The C# executable survived migration.' }
     if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne 'keep') { throw 'Upgrade erased existing data.' }
     Invoke-CheckedProcess $exe @('--smoke-test') 60
     $uninstallLog = Join-Path $env:RUNNER_TEMP 'quotra-rust-uninstall.log'

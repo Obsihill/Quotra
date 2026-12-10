@@ -241,7 +241,6 @@ def main():
         report['pe'] = pe_imports(exe)
         binary = exe.read_bytes()
         report['snapshot_manifest_path_utf8_present_in_exe'] = str(manifest.parent).encode('utf-8') in binary
-        report['legacy_icon_relative_path_utf8_present_in_exe'] = b'../../../src/Quotra.WinUI/Assets/Quotra.ico' in binary
         # Restrict this process's app-data / home and executable search path. This
         # does not replace a Windows sandbox or hide the installed OS runtime.
         isolation = root / 'isolated-user'

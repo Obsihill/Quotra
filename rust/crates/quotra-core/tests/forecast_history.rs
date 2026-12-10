@@ -171,9 +171,15 @@ fn missing_null_invalid_and_default_json_fields() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn csharp_generated_fixture_loads() {
+fn loads_both_windows_with_timezone_offsets() {
     let dir=test_dir(); let file=dir.join("source.json");
-    fs::write(&file, include_str!("fixtures/csharp-history.json")).unwrap();
+    fs::write(
+        &file,
+        r#"{
+            "codex|Primary":[{"at":"2026-01-01T09:10:00+09:00","used":0.1235}],
+            "codex|Secondary":[{"at":"2026-01-01T00:10:00Z","used":0.42}]
+        }"#,
+    ).unwrap();
     let (h, warning) = UsageHistory::load(&file);
     assert_eq!(warning, None);
     let p=h.points("codex", UsageWindow::Primary);

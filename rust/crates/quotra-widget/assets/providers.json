@@ -1,8 +1,4 @@
-// 여기에 표시할 프로바이더를 정의한다. 값(사용률)은 여기 쓰지 않는다 —
-// 값은 IUsageSource 구현체만 채운다(등록이 없으면 화면에 "미연동"으로 나온다).
-//
-// Codex·Claude는 기존 로그인을, Command Code·OpenCode Go는 설정에서 입력한 API 키를 사용한다(docs/providers.md).
-// 나머지 프로바이더를 붙이는 형식 예시는 Data/providers.example.json 에 있다.
+// 표시할 프로바이더의 레이블과 기본 정보를 정의한다. 사용량 값은 각 소스가 채운다.
 [
   {
     "id": "opencode-go",
@@ -49,4 +45,3 @@
     "enabled": true
   }
 ]
-

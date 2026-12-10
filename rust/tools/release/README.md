@@ -1,8 +1,12 @@
-# Experimental widget: offline build and diagnostic staging
+# Quotra release and diagnostic tools
 
 This creates a **diagnostic**, not a release or installer. It does not sign, deploy, install a runtime, or modify the application, its source tree, the system startup registration, credentials, or settings. The only launch is `--smoke-test`. Re-review that mode's source before using this tool after widget changes: it is an experimental code path, not a security boundary.
 
-## Prerequisites and exact commands
+## Release installer
+
+Windows CI uses `build-windows-payload.ps1` to stage the Rust executable and tray icon, then builds an installer from `packaging/windows/QuotraRust.iss`. The installer check covers installation, upgrade, smoke startup and removal. A `rust-v*` tag matching the Cargo version triggers the release workflow, which publishes the installer and its SHA-256 checksum.
+
+## Diagnostic staging prerequisites
 
 Windows x64, Python 3, Rust/Cargo with `x86_64-pc-windows-msvc`, a working MSVC linker and Windows SDK, cached Cargo dependencies, and a usable Windows App SDK framework package are required. No network fetch is attempted by Cargo (`--offline`); that flag is **not** a network sandbox for arbitrary build scripts or applications. Use a trusted source tree and cached crates. The script copies the Rust crates and embedded provider catalog into a new scratch snapshot; it does not write the checkout or its lockfile. Do not run two workers editing sources during snapshot creation if a coherent reproducible snapshot matters.
 
@@ -56,8 +60,6 @@ python -m unittest discover -s .\rust\tools\release -p test_stage.py -v
 
 These tests create temporary synthetic inputs under the Hermes scratch directory and run the real staging orchestration with compiler, PE inspection and widget execution mocked. They exercise the two launch plans, ZIP round-trip and checksums, isolated environment, archive output, timeout handling, failures and scratch-only lock regeneration. They do not build or launch Quotra, require a real runtime, perform installer checks or demonstrate actual widget portability. Windows-only integration cases are skipped on other OSes.
 
-For comparison, the original `tools/publish-release.ps1` publishes the .NET app with `--self-contained true`, and `packaging/windows/Quotra.iss` installs it per-user with shortcuts and uninstall behavior; `tools/verify-installer.ps1` exercises installation, upgrade, tray startup and uninstall on an isolated CI runner. This Rust diagnostic intentionally does none of those installer operations and does not inherit their guarantees.
-
 ## Verified run on this machine
 
 The run `quotra-release-isolated-final-20261210` built on `x86_64-pc-windows-msvc` with Rust/Cargo 1.100.1 and ran from its staged working directory. `--smoke-test` exited 0, confirmed a hidden UI, four synthetic provider labels/samples, synthetic shell events, and disabled hotkey/tray. It was not a visual, functional live-account, settings, registry, or real tray test. The staged EXE was 5,879,808 bytes, SHA-256 `039bdacb70cf4649b10c6aa077743167a209997cab85f41f9ae7e7aca3911205`; its lockfile SHA-256 was `edd98768c8b6de0f708e93fe76867bd5a0d9c756346beeb6938e69921efc8cf9`. `diagnostic.zip` was checked for integrity. The initial separate locked snapshot failed because its checkout lockfile was stale at that time. An offline-generated scratch lockfile built successfully; a later source snapshot had the same lock hash as the generated one. No source lockfile was edited by this tool.
@@ -78,7 +80,7 @@ api-ms-win-crt-locale-l1-1-0.dll, api-ms-win-crt-heap-l1-1-0.dll
 
 The EXE also contains separate import descriptors for uppercase `ADVAPI32.dll`, `KERNEL32.dll` and `WS2_32.dll`; the PE diagnostic found no delay-import descriptors. `VCRUNTIME140.dll` and `ucrtbase.dll` were observed from Windows `System32`; the VC/UCRT runtime is an external prerequisite, not staged.
 
-`naui`, `naui-windows` and `naui-winui3` 0.20.1 were built without the `self-contained` feature. Their dynamic bootstrap selects an installed Windows App SDK framework (versions 2, CBS.2, 1.8, CBS.1.8, 1.7, 1.6, CBS.1.6, 1.5, 1.4, 1.3, CBS, in that order). In this run, sampled modules were loaded from `C:\Program Files\WindowsApps\Microsoft.WindowsAppRuntime.2_2.7.0.0_x64__8wekyb3d8bbwe`, including `Microsoft.UI.Xaml.dll`, `Microsoft.UI.Xaml.Controls.dll`, `Microsoft.UI.Windowing.dll`, `Microsoft.UI.Input.dll`, `CoreMessagingXP.dll`, and other runtime DLLs listed in `diagnostic.json`. The runtime is **not included** in the stage. A machine lacking a usable matching framework/runtime may fail startup; no clean-machine or alternate-Windows-version test was performed. Source catalog `src\Quotra.WinUI\Data\providers.json` is compiled with `include_str!`, not required next to the EXE.
+`naui`, `naui-windows` and `naui-winui3` 0.20.1 were built without the `self-contained` feature. Their dynamic bootstrap selects an installed Windows App SDK framework (versions 2, CBS.2, 1.8, CBS.1.8, 1.7, 1.6, CBS.1.6, 1.5, 1.4, 1.3, CBS, in that order). In this run, sampled modules were loaded from `C:\Program Files\WindowsApps\Microsoft.WindowsAppRuntime.2_2.7.0.0_x64__8wekyb3d8bbwe`, including `Microsoft.UI.Xaml.dll`, `Microsoft.UI.Xaml.Controls.dll`, `Microsoft.UI.Windowing.dll`, `Microsoft.UI.Input.dll`, `CoreMessagingXP.dll`, and other runtime DLLs listed in `diagnostic.json`. The runtime is **not included** in the stage. A machine lacking a usable matching framework/runtime may fail startup; no clean-machine or alternate-Windows-version test was performed. Source catalog `rust\crates\quotra-widget\assets\providers.json` is compiled with `include_str!`, not required next to the EXE.
 
 ## Relocation and icon
 

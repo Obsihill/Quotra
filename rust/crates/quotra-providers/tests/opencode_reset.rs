@@ -1,4 +1,4 @@
-//! Synthetic corpus shared with the pinned C# in-memory ParseWindow oracle.
+//! Reset timestamp boundaries through the OpenCode Go usage fetch path.
 use quotra_providers::{http::{Request, Response, Transport}, opencode, ProviderError};
 use std::cell::Cell;
 
@@ -13,28 +13,38 @@ impl Transport for Mock<'_> {
 }
 
 #[test]
-fn opencode_reset_oracle_corpus_through_injected_fetch() {
-    let mut count = 0;
-    for line in include_str!("opencode-reset-cases.tsv").lines() {
-        let fields: Vec<_> = line.split('\t').collect();
-        assert_eq!(fields.len(), 3);
-        let mock = Mock { body: fields[1], calls: Cell::new(0) };
-        let actual = match opencode::fetch_with_key(&mock, " synthetic-key ") {
-            Ok(snapshot) => {
-                let window = snapshot.primary.expect("monthly window");
-                assert_eq!(window.used, 0.3, "{}", fields[0]);
-                assert!(snapshot.secondary.is_none());
-                assert_eq!(snapshot.plan.as_deref(), Some("OpenCode Go"));
-                assert_eq!(snapshot.history_key.as_deref(), Some("opencode-go-monthly"));
-                format!("ok:{}", window.resets_at.map(|t| t.timestamp_millis().to_string()).unwrap_or_else(|| "null".into()))
-            }
-            Err(e) if e.to_string() == "월간 사용량을 확인할 수 없습니다." => "missing".into(),
-            Err(e) if e.to_string() == "OpenCode Go 사용량 응답 형식을 확인할 수 없습니다." => "schema".into(),
-            Err(e) => panic!("{}: unexpected error {e}", fields[0]),
-        };
-        assert_eq!(actual, fields[2], "{}", fields[0]);
+fn normalizes_reset_epoch_to_milliseconds() {
+    let cases = [
+        ("1800000000", Some(1_800_000_000_000)),
+        ("1800000000000", Some(1_800_000_000_000)),
+        ("1.2349", Some(1_234)),
+        ("253402300799999.5", Some(253_402_300_799_999)),
+        ("0", None),
+        ("null", None),
+        (r#""1800000000""#, None),
+    ];
+    for (epoch, expected) in cases {
+        let body = format!(
+            r#"{{"usage":{{"monthly":{{"percent":30,"resetsAt":{epoch}}}}}}}"#
+        );
+        let mock = Mock { body: &body, calls: Cell::new(0) };
+        let snapshot = opencode::fetch_with_key(&mock, " synthetic-key ").unwrap();
+        let window = snapshot.primary.expect("monthly window");
+        assert_eq!(window.used, 0.3);
+        assert_eq!(window.resets_at.map(|t| t.timestamp_millis()), expected, "{epoch}");
         assert_eq!(mock.calls.get(), 1);
-        count += 1;
     }
-    assert_eq!(count, 25);
+}
+
+#[test]
+fn rejects_reset_epochs_after_the_supported_date_range() {
+    for epoch in ["253402300800000", "1e100"] {
+        let body = format!(
+            r#"{{"usage":{{"monthly":{{"percent":30,"resetsAt":{epoch}}}}}}}"#
+        );
+        let mock = Mock { body: &body, calls: Cell::new(0) };
+        let error = opencode::fetch_with_key(&mock, " synthetic-key ").unwrap_err();
+        assert_eq!(error.to_string(), "OpenCode Go 사용량 응답 형식을 확인할 수 없습니다.");
+        assert_eq!(mock.calls.get(), 1);
+    }
 }

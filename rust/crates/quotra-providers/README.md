@@ -13,41 +13,7 @@ Standalone synchronous Rust library for the Codex, Command Code and OpenCode Go 
 
 `cargo test --features fixture` additionally builds an entirely synthetic child app-server for exercising the JSON-RPC handshake. `cargo test` works without that fixture binary.
 
-## Command Code reset regression oracle
-
-`tests/command-code-oracle` links the actual C# provider parser from pinned commit `814159d5bcfa8dcd9de1b0733b8f501fb5d5dc68`, supplies only synthetic JSON and invokes `ParseUsage` via reflection. Its credential and self-test stubs throw, and it makes no HTTP calls. It checks both app-facing snapshot windows for 11 timestamp cases; the Rust mock-transport regression checks the same cases through `fetch_with_key`. This is not a general parser-parity test. With .NET 10 SDK and `TMPDIR` pointing to a scratch directory, from the oracle directory (bash):
-
-```sh
-export ORACLE="$TMPDIR/quotra-command-oracle-repro" DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false DOTNET_CLI_TELEMETRY_OPTOUT=true DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true DOTNET_NOLOGO=true DOTNET_MULTILEVEL_LOOKUP=0
-export DOTNET_CLI_HOME="$ORACLE/home" NUGET_PACKAGES="$ORACLE/packages" TEMP="$ORACLE/tmp" TMP="$ORACLE/tmp"
-mkdir -p "$TEMP" "$DOTNET_CLI_HOME"
-dotnet restore Oracle.csproj --configfile NuGet.Config -p:BaseIntermediateOutputPath="$ORACLE/obj/" -p:MSBuildProjectExtensionsPath="$ORACLE/obj/" -p:BaseOutputPath="$ORACLE/bin/"
-dotnet run --project Oracle.csproj --no-restore -p:BaseIntermediateOutputPath="$ORACLE/obj/" -p:MSBuildProjectExtensionsPath="$ORACLE/obj/" -p:BaseOutputPath="$ORACLE/bin/"
-```
-
-## OpenCode Go reset regression oracle
-
-`tests/opencode-reset-oracle` links `OpenCodeUsageSource.cs` and `IUsageSource.cs` from the original commit `814159d5bcfa8dcd9de1b0733b8f501fb5d5dc68`. Before running, verify those working-tree files still match that commit from the repository root:
-
-```sh
-git diff --exit-code 814159d5bcfa8dcd9de1b0733b8f501fb5d5dc68 -- src/Quotra.WinUI/Services/OpenCodeUsageSource.cs src/Quotra.WinUI/Services/IUsageSource.cs
-```
-
-The oracle invokes the actual C# `ParseWindow` against 25 shared synthetic JSON cases and mirrors the surrounding fetch method's property selection and schema-error mapping without calling the network method. Credential and logging stubs fail closed. `tests/opencode_reset.rs` consumes the same corpus through the Rust `fetch_with_key` with an injected in-memory transport and verifies the snapshot/error. This covers truncation, the seconds/milliseconds cutoff, the .NET year-9999 boundary, invalid/missing resets, duplicate names, escaped names and selected malformed documents. It does not establish full parser, JSON numeric, fetch, UI, identity, credential, or live-service parity. In particular, check other serde_json feature-dependent overrange-number and precision cases separately. Rust now rejects milliseconds above .NET's maximum *after* truncation instead of exposing a year-10000 reset.
-
-From `tests/opencode-reset-oracle` with .NET 10 SDK and `TMPDIR` set to a native scratch path (bash):
-
-```sh
-export ORACLE="$TMPDIR/quotra-opencode-oracle" DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false DOTNET_CLI_TELEMETRY_OPTOUT=true DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true DOTNET_NOLOGO=true DOTNET_MULTILEVEL_LOOKUP=0 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
-export DOTNET_CLI_HOME="$ORACLE/home" NUGET_PACKAGES="$ORACLE/packages" TEMP="$ORACLE/tmp" TMP="$ORACLE/tmp"
-mkdir -p "$TEMP" "$DOTNET_CLI_HOME"
-dotnet restore Oracle.csproj --configfile NuGet.Config -p:BaseIntermediateOutputPath="$ORACLE/obj/" -p:MSBuildProjectExtensionsPath="$ORACLE/obj/" -p:BaseOutputPath="$ORACLE/bin/" --disable-build-servers
-dotnet run --project Oracle.csproj --no-restore -p:BaseIntermediateOutputPath="$ORACLE/obj/" -p:MSBuildProjectExtensionsPath="$ORACLE/obj/" -p:BaseOutputPath="$ORACLE/bin/" --disable-build-servers
-```
-
-From the crate directory, with `CARGO_TARGET_DIR`, `TEMP`, and `TMP` also set to scratch, run `cargo test --offline --locked --test opencode_reset opencode_reset_oracle_corpus_through_injected_fetch -- --exact`. The same corpus has been checked with `--features serde_json/arbitrary_precision`, `--features serde_json/float_roundtrip`, and both features together. Under a restricted safety scope do not substitute a broad test run: other tests exercise paths, subprocesses, or sockets.
-
-## Explicit differences / remaining work
+## Behavior and remaining work
 
 - Blocking API, not async; no cancellation token. Invoke from a worker thread. No UI source registration, UI settings, scheduler, or shared core type integration; consumers translate snapshot types.
 - Codex executable discovery searches desktop bundle and PATH but not Windows Store package enumeration. On failure it falls back to the read-only auth file; Store-only/keyring installations can fail.

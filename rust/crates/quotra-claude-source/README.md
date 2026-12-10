@@ -44,11 +44,9 @@ let source: Arc<dyn UsageSource> = Arc::new(
 
 For offline tests `with_transport` accepts a trusted fake and `with_clock` additionally injects nondecreasing Unix seconds. The clock and adapter must be fast, non-panicking, private, and trusted; no injected component is sandboxed. `new` uses the normal HTTPS transport. Independent instances have independent gates and 429 backoffs, and recreating one resets the backoff.
 
-### Comparison with C#
+### Fallback behavior
 
-C# `ClaudeUsageSource.FetchAutomaticAsync` tries Code OAuth first, then a fresh statusline sample on recoverable OAuth failure, then CLI and Desktop; explicit diagnostic OAuth bypasses that chain. An account-change exception is not recoverable. Its statusline reader accepts a sample bound to the SHA-256 of the **whole credential file**, captured at most two minutes ago or five seconds in the future, with finite 0–100 percentages and future valid reset times. Weekly is primary when available, otherwise five-hour; `CapturedAt` is the collector's timestamp. C# isolates statusline history with a truncated file fingerprint and window, and uses server identity or token-derived scopes for OAuth. C# collection binds each session to the first fingerprint; neither its fingerprint nor this one proves a server account identity.
-
-This adapter preserves OAuth-first and statusline freshness/window/timestamp rules and tries a sample after recoverable OAuth failures, including 401, 403, expiry, network failure and 429/backoff. It does **not** perform refresh, profile lookup, identity cache, CLI or Desktop; therefore this is only a partial fallback, not full C# auto-connection parity. OAuth completion time is used as before; statusline results keep the collector timestamp. The note identifies statusline fallback but intentionally omits OAuth error details.
+The adapter checks OAuth first and tries a fresh statusline sample after recoverable OAuth failures, including 401, 403, expiry, network failure and 429/backoff. It does **not** perform refresh, profile lookup, identity cache, CLI or Desktop. OAuth completion time is used as before; statusline results keep the collector timestamp. The note identifies statusline fallback but intentionally omits OAuth error details.
 
 ### Binding, failure, races and privacy
 
