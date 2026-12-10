@@ -28,6 +28,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Claude source tests failed.' }
           python -m unittest discover -s rust/tools/release -p test_stage.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Release tooling tests failed.' }
+      - name: Build Windows release payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $payload = Join-Path $env:RUNNER_TEMP 'quotra-rust-payload'
+          ./rust/tools/release/build-windows-payload.ps1 -OutputDirectory $payload
+          $app = Start-Process -FilePath (Join-Path $payload 'quotra-widget.exe') -ArgumentList '--smoke-test' -WorkingDirectory $payload -WindowStyle Hidden -PassThru
+          if (-not $app.WaitForExit(60000)) {
+            Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+            throw 'Windows release payload smoke test timed out.'
+          }
+          if ($app.ExitCode -ne 0) { throw "Windows release payload smoke test failed: $($app.ExitCode)." }
   build:
     runs-on: windows-2025
     steps:
