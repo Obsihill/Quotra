@@ -175,7 +175,25 @@ fn main() -> naui::Result<()> {
         }
         #[cfg(not(windows))] { let _ = command; return Err(naui::Error::new("startup registration", "Windows only")); }
     }
-    #[cfg(windows)] if !options.smoke { return dock::run(options); }
+    #[cfg(windows)] if !options.smoke {
+        if options.live && options.app {
+            use std::os::windows::process::CommandExt;
+            if let (Ok(exe), Some(system_root)) = (std::env::current_exe(), std::env::var_os("SystemRoot")) {
+                let script = exe.with_file_name("check-update.ps1");
+                if script.is_file() {
+                    let powershell = std::path::PathBuf::from(system_root)
+                        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+                    let _ = std::process::Command::new(powershell)
+                        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"])
+                        .arg(script)
+                        .args(["-CurrentVersion", env!("CARGO_PKG_VERSION")])
+                        .creation_flags(0x08000000)
+                        .spawn();
+                }
+            }
+        }
+        return dock::run(options);
+    }
     let entries = catalog().map_err(|e| naui::Error::new("load bundled catalog", e.to_string()))?;
     #[cfg(windows)] let smoke_result = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(windows)] let reported = smoke_result.clone();
