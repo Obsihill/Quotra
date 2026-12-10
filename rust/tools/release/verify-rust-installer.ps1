@@ -26,10 +26,16 @@ try {
     Invoke-CheckedProcess (Resolve-Path -LiteralPath $Installer).Path $installArgs 240
     if ((Get-Content -LiteralPath $marker -Raw).Trim() -ne 'keep') { throw 'Upgrade erased existing data.' }
     Invoke-CheckedProcess $exe @('--smoke-test') 60
-    Invoke-CheckedProcess $uninstall @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 90
+    $uninstallLog = Join-Path $env:RUNNER_TEMP 'quotra-rust-uninstall.log'
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$uninstallLog`"")
+    # Inno Setup can hand off removal to a child process in a temporary directory.
+    $removal = Start-Process -FilePath $uninstall -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+    if (Test-Path -LiteralPath $uninstallLog) { Get-Content -LiteralPath $uninstallLog }
+    if ($removal.ExitCode -ne 0) { throw "Uninstall exited with code $($removal.ExitCode)." }
     if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the executable installed.' }
 } finally {
     if (Test-Path -LiteralPath $uninstall) {
-        Invoke-CheckedProcess $uninstall @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 90
+        try { Invoke-CheckedProcess $uninstall @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 90 }
+        catch { Write-Warning "Cleanup failed: $_" }
     }
 }
