@@ -1,0 +1,20 @@
+[package]
+name = "quotra-codex-process"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+fixture = []
+
+[[bin]]
+name = "synthetic-codex-process"
+path = "tests/fixtures/process.rs"
+required-features = ["fixture"]
+test = false
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61.3", features = ["Foundation", "ApplicationModel", "Management_Deployment", "Storage", "Storage_Search", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console"] }

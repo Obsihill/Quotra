@@ -1,0 +1,13 @@
+[package]
+name = "quotra-provider-settings"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Explicit, injected provider credential settings backend"
+
+[workspace]
+
+[dependencies]
+quotra-providers = { path = "../quotra-providers" }
+quotra-credential-store = { path = "../quotra-credential-store" }
+zeroize = "1"

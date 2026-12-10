@@ -1,4 +1,8 @@
 ## Build results
+**/target/
+rust/tools/forecast-diff/oracle/out/
+rust/captures/
+__pycache__/
 bin/
 obj/
 *.user

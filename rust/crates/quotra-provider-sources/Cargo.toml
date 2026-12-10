@@ -1,0 +1,23 @@
+[package]
+name = "quotra-provider-sources"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+fixture = []
+
+[[bin]]
+name = "synthetic-codex-server"
+path = "tests/fixtures/codex_server.rs"
+required-features = ["fixture"]
+test = false
+
+[dependencies]
+chrono = "0.4"
+quotra-providers = { path = "../quotra-providers" }
+quotra-runtime = { path = "../quotra-runtime" }
+
+[dev-dependencies]
+quotra-app-core = { path = "../quotra-app-core" }
+quotra-core = { path = "../quotra-core" }

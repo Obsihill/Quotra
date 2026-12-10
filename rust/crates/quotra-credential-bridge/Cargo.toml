@@ -1,0 +1,20 @@
+[package]
+name = "quotra-credential-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+quotra-credential-store = { path = "../quotra-credential-store" }
+quotra-provider-settings = { path = "../quotra-provider-settings" }
+quotra-provider-sources = { path = "../quotra-provider-sources" }
+quotra-providers = { path = "../quotra-providers" }
+zeroize = "1"
+
+[dev-dependencies]
+quotra-runtime = { path = "../quotra-runtime" }
+quotra-app-core = { path = "../quotra-app-core" }
+quotra-core = { path = "../quotra-core" }

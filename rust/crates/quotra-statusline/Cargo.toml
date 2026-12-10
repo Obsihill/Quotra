@@ -1,0 +1,17 @@
+[package]
+name = "quotra-statusline"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+quotra-claude = { path = "../quotra-claude" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = { version = "1", features = ["raw_value"] }
+serde = "1"
+same-file = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[workspace]

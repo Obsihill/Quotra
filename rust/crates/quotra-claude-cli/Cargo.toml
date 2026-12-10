@@ -1,0 +1,13 @@
+[package]
+name = "quotra-claude-cli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+regex = "1"
+serde_json = "1"
+uuid = "1"
+
+[workspace]

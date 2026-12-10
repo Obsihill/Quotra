@@ -1,0 +1,17 @@
+[package]
+name = "quotra-edge-watcher"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+quotra-platform = { path = "../quotra-platform" }
+quotra-window = { path = "../quotra-window" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

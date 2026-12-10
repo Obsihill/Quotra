@@ -1,0 +1,10 @@
+[package]
+name="quotra-diff"
+version="0.1.0"
+edition="2021"
+publish=false
+[workspace]
+[dependencies]
+quotra-core={path="../../../crates/quotra-core"}
+chrono="0.4"
+serde_json="1"

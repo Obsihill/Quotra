@@ -1,0 +1,11 @@
+[package]
+name = "quotra-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+quotra-app-core = { path = "../quotra-app-core" }
+quotra-core = { path = "../quotra-core" }
+quotra-providers = { path = "../quotra-providers" }

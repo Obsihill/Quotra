@@ -1,0 +1,33 @@
+[package]
+name = "quotra-widget"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+naui = "=0.20.1"
+serde_json = "1"
+chrono = "0.4"
+quotra-app-core = { path = "../quotra-app-core" }
+quotra-app-services = { path = "../quotra-app-services" }
+quotra-edge-watcher = { path = "../quotra-edge-watcher" }
+quotra-claude = { path = "../quotra-claude" }
+quotra-claude-source = { path = "../quotra-claude-source" }
+quotra-core = { path = "../quotra-core" }
+quotra-credential-bridge = { path = "../quotra-credential-bridge" }
+quotra-credential-store = { path = "../quotra-credential-store" }
+quotra-provider-settings = { path = "../quotra-provider-settings" }
+quotra-forecast-ui = { path = "../quotra-forecast-ui" }
+quotra-gauge-ui = { path = "../quotra-gauge-ui" }
+quotra-providers = { path = "../quotra-providers" }
+quotra-provider-sources = { path = "../quotra-provider-sources" }
+quotra-runtime = { path = "../quotra-runtime" }
+quotra-window = { path = "../quotra-window" }
+quotra-shell = { path = "../quotra-shell" }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+naui-winui3 = "=0.20.1"
+windows = { version = "0.62.2", features = ["Foundation", "UI"] }
+windows-core = "0.62.2"
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }

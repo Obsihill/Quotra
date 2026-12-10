@@ -1,0 +1,26 @@
+[package]
+name = "quotra-providers"
+version = "0.1.0"
+edition = "2021"
+description = "Codex, Command Code and OpenCode Go usage providers"
+license = "MIT"
+
+[features]
+fixture = []
+
+[[bin]]
+name = "synthetic-codex-server"
+path = "tests/fixtures/codex_server.rs"
+required-features = ["fixture"]
+test = false
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Security_Credentials", "Foundation", "Win32_Foundation", "Win32_System_Registry"] }
