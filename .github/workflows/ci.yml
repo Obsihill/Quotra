@@ -56,37 +56,3 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed for $version." }
           }
           ./rust/tools/release/verify-rust-installer.ps1 -Installer (Join-Path $env:RUNNER_TEMP 'Quotra-Rust-Setup-0.0.2-win-x64.exe') -PreviousInstaller (Join-Path $env:RUNNER_TEMP 'Quotra-Rust-Setup-0.0.1-win-x64.exe')
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Exercise C# to Rust installer migration
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $legacy = Join-Path $env:RUNNER_TEMP 'quotra-legacy-publish'
-          dotnet publish src/Quotra.WinUI/Quotra.WinUI.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o $legacy
-          if ($LASTEXITCODE -ne 0) { throw 'C# publish failed.' }
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          & $iscc "/DAppVersion=1.1.2" "/DAppFileVersion=1.1.2.0" "/DPublishDir=$legacy" "/O$env:RUNNER_TEMP" packaging/windows/Quotra.iss
-          if ($LASTEXITCODE -ne 0) { throw 'C# installer compilation failed.' }
-          ./rust/tools/release/verify-rust-installer.ps1 -FromLegacy -Installer (Join-Path $env:RUNNER_TEMP 'Quotra-Rust-Setup-0.0.2-win-x64.exe') -PreviousInstaller (Join-Path $env:RUNNER_TEMP 'Quotra-Setup-1.1.2-win-x64.exe')
-  build:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Build
-        shell: pwsh
-        run: |
-          dotnet restore src/Quotra.WinUI/Quotra.WinUI.csproj --runtime win-x64
-          if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
-          dotnet build src/Quotra.WinUI/Quotra.WinUI.csproj --configuration Release --runtime win-x64 --no-restore -p:Platform=x64
-          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-      - name: Run offline release checks
-        shell: pwsh
-        run: |
-          $exe = 'src/Quotra.WinUI/bin/x64/Release/net10.0-windows10.0.22000.0/win-x64/QuotraWinUI.exe'
-          if (-not (Test-Path $exe)) { throw "Build output not found: $exe" }
-          ./tools/verify-release.ps1 -Executable $exe -RequireTrayRegistration

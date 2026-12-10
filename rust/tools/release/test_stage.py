@@ -27,11 +27,11 @@ class StagingIntegrationTests(unittest.TestCase):
         crate.mkdir(parents=True)
         (crate / 'Cargo.toml').write_text('[package]\nname="synthetic"\n', encoding='utf-8')
         (crate / 'Cargo.lock').write_bytes(b'fixture-lock')
-        catalog = self.repo / 'src' / 'Quotra.WinUI' / 'Data' / 'providers.json'
+        catalog = self.repo / 'rust' / 'crates' / 'quotra-widget' / 'assets' / 'providers.json'
         catalog.parent.mkdir(parents=True)
         catalog.write_text('{}', encoding='utf-8')
-        icon = self.repo / 'src' / 'Quotra.WinUI' / 'Assets' / 'Quotra.ico'
-        icon.parent.mkdir(parents=True)
+        icon = self.repo / 'rust' / 'crates' / 'quotra-widget' / 'assets' / 'Quotra.ico'
+        icon.parent.mkdir(parents=True, exist_ok=True)
         icon.write_bytes(b'synthetic icon, never decoded')
         self.calls = []
         self.commands = []
@@ -156,7 +156,7 @@ class StagingIntegrationTests(unittest.TestCase):
         self.assertIn('diagnostic.json', self.assert_archive_matches())
 
     def test_missing_icon_fails_before_any_commands_and_archives_report(self):
-        (self.repo / 'src' / 'Quotra.WinUI' / 'Assets' / 'Quotra.ico').unlink()
+        (self.repo / 'rust' / 'crates' / 'quotra-widget' / 'assets' / 'Quotra.ico').unlink()
         self.assertEqual(self.run_main(), 1)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.commands, [])

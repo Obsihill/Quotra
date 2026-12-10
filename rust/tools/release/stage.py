@@ -200,12 +200,7 @@ def main():
         # A snapshot avoids touching another worker's files or the live Cargo.lock.
         shutil.copytree(REPO / 'rust' / 'crates', snapshot / 'rust' / 'crates',
                         ignore=shutil.ignore_patterns('target', '.git'))
-        catalog = snapshot / 'src' / 'Quotra.WinUI' / 'Data' / 'providers.json'
-        catalog.parent.mkdir(parents=True)
-        shutil.copy2(REPO / 'src' / 'Quotra.WinUI' / 'Data' / 'providers.json', catalog)
-        # The widget resolves its icon relative to the staged executable. The
-        # snapshot does not need an icon; the stage gets the actual ICO below.
-        icon = REPO / 'src' / 'Quotra.WinUI' / 'Assets' / 'Quotra.ico'
+        icon = REPO / 'rust' / 'crates' / 'quotra-widget' / 'assets' / 'Quotra.ico'
         assets = stage / 'assets'
         assets.mkdir()
         shutil.copy2(icon, assets / 'Quotra.ico')
@@ -216,7 +211,7 @@ def main():
         if not source_lock.is_file() and not (args.lockfile or args.refresh_snapshot_lock):
             raise RuntimeError('snapshot has no Cargo.lock; supply --lockfile or explicitly use --refresh-snapshot-lock')
         report['staged_icon_sha256'] = digest(assets / 'Quotra.ico')
-        report['snapshot_source_icon_path'] = str(snapshot / 'src' / 'Quotra.WinUI' / 'Assets' / 'Quotra.ico')
+        report['snapshot_source_icon_path'] = str(snapshot / 'rust' / 'crates' / 'quotra-widget' / 'assets' / 'Quotra.ico')
         report['snapshot_source_icon_exists'] = Path(report['snapshot_source_icon_path']).exists()
         report['staged_icon_relative_to_executable'] = 'assets/Quotra.ico'
         report['icon_note'] = ('Icon is resolved beside the executable for desktop shell; '

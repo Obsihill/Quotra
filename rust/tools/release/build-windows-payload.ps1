@@ -18,7 +18,7 @@ cargo build --release --locked --target $target --target-dir $buildDirectory --m
 if ($LASTEXITCODE -ne 0) { throw "Rust release build failed with exit code $LASTEXITCODE." }
 
 $executable = Join-Path $buildDirectory "$target/release/quotra-widget.exe"
-$icon = Join-Path $repo 'src/Quotra.WinUI/Assets/Quotra.ico'
+$icon = Join-Path $repo 'rust/crates/quotra-widget/assets/Quotra.ico'
 foreach ($file in @($executable, $icon)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing payload file: $file" }
 }

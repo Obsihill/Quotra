@@ -101,7 +101,7 @@ mod tests {
         // This test-only read copies the actual repository asset into scratch.
         // The production executable does not depend on CARGO_MANIFEST_DIR.
         let repository_icon = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../src/Quotra.WinUI/Assets/Quotra.ico");
+            .join("assets/Quotra.ico");
         fs::copy(&repository_icon, before.join("assets").join("Quotra.ico")).unwrap();
         let test_exe = std::env::current_exe().unwrap();
         let name = test_exe.file_name().unwrap();

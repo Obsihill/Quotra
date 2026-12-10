@@ -23,7 +23,7 @@ use quotra_app_core::{CatalogEntry, ProviderState};
 #[cfg(windows)] mod dock;
 
 fn catalog() -> Result<Vec<CatalogEntry>, serde_json::Error> {
-    quotra_app_core::parse_catalog(include_str!("../../../../src/Quotra.WinUI/Data/providers.json"))
+    quotra_app_core::parse_catalog(include_str!("../assets/providers.json"))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
