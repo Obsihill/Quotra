@@ -6,10 +6,11 @@ use chrono::{DateTime, Utc};
 use naui::{Align, Canvas, Color, Painter, Path, Point, Rect, Settings, Sizing, Theme, Window};
 use naui::windows::Widget as _;
 use quotra_app_core::{CatalogEntry, ProviderState};
-use quotra_core::UsageHistory;
+use quotra_core::{ForecastOptions, ForecastStatus, UsageHistory, UsageWindow};
 use quotra_runtime::{Clock, Coordinator};
 use quotra_shell::{ShellEvent, ShellOptions, SystemMessageSink, TrayCommand};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -37,15 +38,22 @@ const GAP: f64 = 6.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level { Normal, Warning, Danger, Empty }
 
+#[derive(Clone, Copy, Debug)]
+enum Depletion {
+    Unavailable,
+    Collecting,
+    Idle,
+    Estimate { minutes: i64, rate: f64, resets_first: bool },
+}
+
 #[derive(Clone, Debug)]
 struct Provider {
     id: String,
     name: String,
     session: Option<f64>,
     weekly: Option<f64>,
-    session_reset: Option<DateTime<Utc>>,
-    weekly_reset: Option<DateTime<Utc>>,
-    rate: Option<f64>,
+    reset_at: Option<DateTime<Utc>>,
+    depletion: Depletion,
 }
 impl Provider {
     fn remaining(&self) -> Option<f64> { self.session.or(self.weekly) }
@@ -57,16 +65,8 @@ impl Provider {
         else { Level::Normal }
     }
     fn reset_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        let at = self.session_reset.or(self.weekly_reset)?;
+        let at = self.reset_at?;
         Some(((at - now).num_seconds() as f64 / 60.0).max(0.0).round() as i64)
-    }
-    fn eta_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        let remaining = self.remaining()? * 100.0;
-        if remaining <= 0.0 { return Some(0); }
-        let rate = self.rate.filter(|r| r.is_finite() && *r > 0.0)?;
-        let eta = (remaining / rate * 60.0).round() as i64;
-        let reset = self.reset_minutes(now).unwrap_or(i64::MAX);
-        Some(if reset > 0 && eta >= reset { -1 } else { eta })
     }
 }
 
@@ -251,18 +251,14 @@ fn draw_pin(p: &mut Painter, cx: f64, cy: f64, pinned: bool, color: Color) {
     p.restore();
 }
 
-fn eta_text(provider: &Provider, now: DateTime<Utc>) -> String {
-    match provider.eta_minutes(now) {
-        Some(-1) => "충분".into(),
-        Some(minutes) => duration(minutes),
-        None => "—".into(),
+fn eta_text(provider: &Provider) -> String {
+    if provider.remaining() == Some(0.0) { return "소진됨".into(); }
+    match provider.depletion {
+        Depletion::Estimate { minutes, .. } => format!("약 {}", reset_duration(minutes)),
+        Depletion::Collecting => "측정 중".into(),
+        Depletion::Idle => "소모 속도 낮음".into(),
+        Depletion::Unavailable => "—".into(),
     }
-}
-fn duration(minutes: i64) -> String {
-    if minutes <= 0 { return "0m".into(); }
-    let h = minutes / 60;
-    let m = minutes % 60;
-    if h > 0 { if m > 0 { format!("{h}h {m}m") } else { format!("{h}h") } } else { format!("{m}m") }
 }
 fn reset_duration(minutes: i64) -> String {
     let minutes = minutes.max(0);
@@ -300,10 +296,14 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     fill_round(p, Rect::new(12.0,87.0,TIP_W-24.0,4.0), 2.0, divider);
     fill_round(p, Rect::new(12.0,87.0,(TIP_W-24.0)*provider.weekly.unwrap_or_default().clamp(0.0,1.0),4.0), 2.0, accent(dark));
     fill_rect(p, Rect::new(12.0,104.0,TIP_W-24.0,1.0), divider);
+    let rate = match provider.depletion {
+        Depletion::Estimate { rate, .. } => format_rate(rate),
+        _ => "—".into(),
+    };
     let rows = [
-        ("예상 소진까지", if eta_text(provider, state.now) == "충분" { "초기화까지 사용 가능".to_owned() } else { eta_text(provider, state.now) }),
+        ("예상 소진까지", eta_text(provider)),
         ("쿼터 초기화", provider.reset_minutes(state.now).map(|m| format!("{} 후", reset_duration(m))).unwrap_or_else(|| "정보 없음".into())),
-        ("현재 소모 속도", provider.rate.map(format_rate).unwrap_or_else(|| "—".into())),
+        ("현재 소모 속도", rate),
     ];
     for (i, (label, value)) in rows.iter().enumerate() {
         let y = 115.0 + i as f64 * 21.0;
@@ -313,7 +313,10 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
         p.text(value, Point::new(TIP_W-12.0,y), 11.0, fg);
     }
     p.set_text_align(Align::Start);
-    p.text(if state.demo { "예시 데이터 · 현재 사용 패턴 기준" } else { "실시간 데이터 · 현재 사용 패턴 기준" }, Point::new(12.0, 192.0), 10.0, muted);
+    let note = if state.demo { "예시 데이터 · 현재 사용 패턴 기준" }
+        else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { "쿼터 초기화가 소진보다 먼저 예정됨" }
+        else { "실시간 데이터 · 현재 사용 패턴 기준" };
+    p.text(note, Point::new(12.0, 192.0), 10.0, muted);
 }
 fn format_rate(rate: f64) -> String {
     if (rate.fract()).abs() < 0.05 { format!("{:.0}%p/h", rate) } else { format!("{:.1}%p/h", rate) }
@@ -344,95 +347,216 @@ impl ViewState {
 fn initial_providers(entries: &[CatalogEntry]) -> Vec<Provider> {
     entries.iter().filter(|entry| entry.enabled).map(|entry| Provider {
         id: entry.id.clone(), name: entry.name.clone(), session: None, weekly: None,
-        session_reset: None, weekly_reset: None, rate: None,
+        reset_at: None, depletion: Depletion::Unavailable,
     }).collect()
 }
 
-fn provider_view(state: &ProviderState, history: &UsageHistory, now: DateTime<Utc>, demo: bool) -> Provider {
+fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: DateTime<Utc>, demo: bool) -> Provider {
     let secondary = state.secondary.as_ref().filter(|u| u.used.is_finite());
     let primary = state.primary.as_ref().filter(|u| u.used.is_finite());
     let session = secondary.or(primary).map(|u| (1.0 - u.used).clamp(0.0, 1.0));
     let weekly = primary.map(|u| (1.0 - u.used).clamp(0.0, 1.0));
-    let session_reset = secondary.and_then(|u| u.resets_at).or_else(|| primary.and_then(|u| u.resets_at));
-    let weekly_reset = primary.and_then(|u| u.resets_at);
-    let rate = if demo {
-        Some(crate::sources::demo_session_rate(&state.catalog.id))
+    let reset_at = secondary.or(primary).and_then(|u| u.resets_at);
+    let depletion = if demo {
+        let rate = crate::sources::demo_session_rate(&state.catalog.id);
+        match session.filter(|_| rate > 0.0) {
+            Some(remaining) => {
+                let minutes = ((remaining * 6_000.0 / rate).round() as i64).max(1);
+                let resets_first = reset_at.is_some_and(|at| (at - now).num_minutes() <= minutes);
+                Depletion::Estimate { minutes, rate, resets_first }
+            }
+            None => Depletion::Unavailable,
+        }
     } else {
-        live_rate(state, history, now)
+        history.map_or(Depletion::Unavailable, |history| history.forecast(state, now))
     };
     Provider {
         id: state.catalog.id.clone(), name: state.catalog.name.clone(), session, weekly,
-        session_reset, weekly_reset, rate,
+        reset_at, depletion,
     }
 }
 
-fn live_rate(state: &ProviderState, history: &UsageHistory, now: DateTime<Utc>) -> Option<f64> {
-    let key = live_series(state)?;
-    let (window, usage) = live_window(state)?;
-    let used = usage.used;
-    let reset = usage.resets_at;
-    let points = history.points(&key, window);
-    if points.len() < 2 { return None; }
-    let result = quotra_core::compute(&points, used, now.fixed_offset(), reset.map(|v| v.fixed_offset()), None);
-    (result.rate_per_hour > 0.0).then_some(result.rate_per_hour * 100.0)
-}
-
-fn live_window(state: &ProviderState) -> Option<(quotra_core::UsageWindow, &quotra_providers::WindowUsage)> {
-    use quotra_core::UsageWindow;
-    state.secondary.as_ref().filter(|u| u.used.is_finite()).map(|u| (UsageWindow::Secondary, u))
-        .or_else(|| state.primary.as_ref().filter(|u| u.used.is_finite()).map(|u| (UsageWindow::Primary, u)))
-}
-
-fn live_series(state: &ProviderState) -> Option<String> {
-    if !state.linked || state.error.is_some() { return None; }
+fn live_account(state: &ProviderState) -> Option<&str> {
+    if !state.linked { return None; }
+    let key = state.history_key.as_deref()?;
     let prefix = match state.catalog.id.as_str() {
         "opencode-go" => "opencode-local-",
+        "codex" if key.starts_with("codex-app-local-") => "codex-app-local-",
         "codex" => "codex-local-",
         _ => return None,
     };
-    let generation = state.history_key.as_deref()?.strip_prefix(prefix)?.parse::<u64>().ok()?;
-    let (window, usage) = live_window(state)?;
-    let reset = usage.resets_at?;
-    let label = if window == quotra_core::UsageWindow::Primary { &state.primary_label } else { &state.secondary_label };
-    Some(format!("{prefix}{generation}:{}:{label}:{}", window.as_str(), reset.timestamp()))
+    key.strip_prefix(prefix)?.parse::<u64>().ok()?;
+    Some(key)
+}
+
+#[derive(Default)]
+struct LiveHistory {
+    account: String,
+    windows: HashMap<UsageWindow, WindowHistory>,
+}
+
+#[derive(Default)]
+struct WindowHistory {
+    label: String,
+    resets_at: Option<DateTime<Utc>>,
+    latest: Option<quotra_core::UsagePoint>,
+    points: UsageHistory,
+}
+
+impl LiveHistory {
+    fn observe(&mut self, state: &ProviderState) {
+        if !state.catalog.enabled || !state.linked || state.updated_at.is_none() {
+            *self = Self::default();
+            return;
+        }
+        if state.error.is_some() { return; }
+        let Some(account) = live_account(state) else { return; };
+        let Some(at) = state.updated_at else { return; };
+        let at = at.fixed_offset();
+        if self.account != account {
+            self.account = account.into();
+            self.windows.clear();
+        }
+        for (window, usage, label) in [
+            (UsageWindow::Primary, &state.primary, &state.primary_label),
+            (UsageWindow::Secondary, &state.secondary, &state.secondary_label),
+        ] {
+            let Some(usage) = usage.as_ref().filter(|usage| usage.used.is_finite()) else { continue; };
+            let history = self.windows.entry(window).or_default();
+            if let Some(last) = history.latest {
+                if last.at >= at { continue; }
+                let reset_changed = history.resets_at.zip(usage.resets_at).is_some_and(|(old, new)| {
+                    // A relative countdown can shift by a few seconds between observations.
+                    (old - new).abs() > chrono::Duration::seconds(5)
+                });
+                let crossed_reset = history.resets_at.is_some_and(|reset| last.at < reset && at >= reset);
+                if history.label != *label || reset_changed || crossed_reset || usage.used < last.used {
+                    *history = WindowHistory::default();
+                }
+            }
+            history.label.clone_from(label);
+            history.resets_at = history.resets_at.or(usage.resets_at);
+            history.latest = Some(quotra_core::UsagePoint { at, used: usage.used });
+            history.points.record(account, window, usage.used, at);
+        }
+    }
+
+    fn forecast(&self, state: &ProviderState, now: DateTime<Utc>) -> Depletion {
+        if state.error.is_some() || live_account(state) != Some(self.account.as_str()) {
+            return Depletion::Unavailable;
+        }
+        let (window, usage) = if let Some(usage) = state.secondary.as_ref().filter(|usage| usage.used.is_finite()) {
+            (UsageWindow::Secondary, usage)
+        } else if let Some(usage) = state.primary.as_ref().filter(|usage| usage.used.is_finite()) {
+            (UsageWindow::Primary, usage)
+        } else {
+            return Depletion::Unavailable;
+        };
+        let Some(history) = self.windows.get(&window) else { return Depletion::Collecting; };
+        let options = ForecastOptions {
+            // Require a normally scheduled poll while allowing a little fetch-time variation.
+            min_span: chrono::Duration::seconds(45),
+            ..ForecastOptions::default()
+        };
+        let points = history.points.points(&self.account, window);
+        let reset = usage.resets_at.or(history.resets_at).filter(|at| *at > now);
+        let result = quotra_core::compute(&points, usage.used, now.fixed_offset(), reset.map(|at| at.fixed_offset()), Some(&options));
+        match result.status {
+            ForecastStatus::Collecting => Depletion::Collecting,
+            ForecastStatus::Idle => Depletion::Idle,
+            ForecastStatus::Depleted => Depletion::Unavailable,
+            _ => match result.time_left {
+                Some(left) => Depletion::Estimate {
+                    minutes: ((left.num_seconds() as f64 / 60.0).round() as i64).max(1),
+                    rate: result.rate_per_hour * 100.0,
+                    resets_first: result.status == ForecastStatus::ResetsFirst,
+                },
+                None => Depletion::Unavailable,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
-#[test]
-fn live_forecast_uses_only_samples_for_the_current_credential_and_reset() {
+mod live_forecast_tests {
+    use super::*;
     use chrono::Duration;
-    use quotra_core::UsageWindow;
+    use quotra_providers::WindowUsage;
 
-    let now = Utc::now();
-    let mut state = ProviderState::new(CatalogEntry {
-        id: "opencode-go".into(), ..CatalogEntry::default()
-    }, true);
-    state.history_key = Some("opencode-local-1".into());
-    state.primary = Some(quotra_providers::WindowUsage {
-        used: 0.5, resets_at: Some(now + Duration::hours(8)),
-    });
-    let history = UsageHistory::new();
-    let series = live_series(&state).unwrap();
-    for (minutes, used) in [(30, 0.35), (15, 0.425), (0, 0.5)] {
-        history.record(&series, UsageWindow::Primary, used, (now - Duration::minutes(minutes)).fixed_offset());
+    fn provider(id: &str, account: &str) -> ProviderState {
+        let mut state = ProviderState::new(CatalogEntry {
+            id: id.into(), enabled: true, ..CatalogEntry::default()
+        }, true);
+        state.history_key = Some(account.into());
+        state
     }
-    assert_eq!(eta_text(&provider_view(&state, &history, now, false), now), "1h 40m");
-    state.primary.as_mut().unwrap().resets_at = Some(now + Duration::hours(9));
-    assert!(live_rate(&state, &history, now).is_none());
-    state.primary.as_mut().unwrap().resets_at = Some(now + Duration::hours(8));
-    state.history_key = Some("opencode-local-2".into());
-    assert!(live_rate(&state, &history, now).is_none());
 
-    state.catalog.id = "codex".into();
-    state.history_key = Some("codex-local-1".into());
-    state.secondary = state.primary.clone();
-    let series = live_series(&state).unwrap();
-    for (minutes, used) in [(30, 0.35), (15, 0.425), (0, 0.5)] {
-        history.record(&series, UsageWindow::Secondary, used, (now - Duration::minutes(minutes)).fixed_offset());
+    #[test]
+    fn codex_first_increase_survives_an_error_and_reset_countdown_jitter() {
+        let mut history = LiveHistory::default();
+        let mut state = provider("codex", "codex-app-local-1");
+        let now = Utc::now();
+        let reset = now + Duration::minutes(12);
+        state.updated_at = Some(now - Duration::minutes(2));
+        state.primary = Some(WindowUsage { used: 0.22, resets_at: Some(reset) });
+        history.observe(&state);
+
+        state.error = Some("temporary lookup failure".into());
+        history.observe(&state);
+        assert!(matches!(history.forecast(&state, now), Depletion::Unavailable));
+
+        state.error = None;
+        state.updated_at = Some(now);
+        state.primary = Some(WindowUsage { used: 0.23, resets_at: Some(reset + Duration::seconds(1)) });
+        history.observe(&state);
+        let view = provider_view(&state, Some(&history), now, false);
+        assert!(matches!(view.depletion, Depletion::Estimate { resets_first: true, .. }));
+        assert_eq!(eta_text(&view), "약 2시간 34분");
+
+        state.primary.as_mut().unwrap().resets_at = Some(reset + Duration::hours(7));
+        state.updated_at = Some(now + Duration::minutes(1));
+        history.observe(&state);
+        assert!(matches!(history.forecast(&state, state.updated_at.unwrap()), Depletion::Collecting));
     }
-    assert_eq!(eta_text(&provider_view(&state, &history, now, false), now), "1h 40m");
-    state.secondary = None;
-    assert!(live_rate(&state, &history, now).is_none());
+
+    #[test]
+    fn opencode_without_a_reset_estimates_after_the_first_increase_and_starts_over_after_a_drop() {
+        let mut history = LiveHistory::default();
+        let mut state = provider("opencode-go", "opencode-local-1");
+        let now = Utc::now();
+        for (minutes, used) in [(-2, 0.09), (-1, 0.09), (0, 0.10)] {
+            state.updated_at = Some(now + Duration::minutes(minutes));
+            state.primary = Some(WindowUsage { used, resets_at: None });
+            history.observe(&state);
+        }
+        assert_eq!(eta_text(&provider_view(&state, Some(&history), now, false)), "약 3시간");
+
+        state.updated_at = Some(now + Duration::minutes(1));
+        state.primary.as_mut().unwrap().used = 0.01;
+        history.observe(&state);
+        assert!(matches!(history.forecast(&state, state.updated_at.unwrap()), Depletion::Collecting));
+    }
+
+    #[test]
+    fn windows_keep_separate_baselines_and_account_changes_clear_them() {
+        let mut history = LiveHistory::default();
+        let mut state = provider("codex", "codex-app-local-1");
+        let now = Utc::now();
+        state.updated_at = Some(now - Duration::minutes(1));
+        state.primary = Some(WindowUsage { used: 0.22, resets_at: None });
+        state.secondary = Some(WindowUsage { used: 0.81, resets_at: None });
+        history.observe(&state);
+        state.updated_at = Some(now);
+        state.primary.as_mut().unwrap().used = 0.23;
+        history.observe(&state);
+        assert!(matches!(history.forecast(&state, now), Depletion::Idle));
+        state.secondary = None;
+        assert_eq!(eta_text(&provider_view(&state, Some(&history), now, false)), "약 1시간 17분");
+
+        state.history_key = Some("codex-app-local-2".into());
+        history.observe(&state);
+        assert!(matches!(history.forecast(&state, now), Depletion::Collecting));
+    }
 }
 
 struct DockApp {
@@ -445,8 +569,7 @@ struct DockApp {
     layout: Rc<RefCell<Layout>>,
     coordinator: Option<Coordinator>,
     clock: Option<Arc<crate::sources::SyntheticClock>>,
-    history: Arc<UsageHistory>,
-    live_histories: std::collections::HashMap<String, (String, UsageHistory)>,
+    live_histories: HashMap<String, LiveHistory>,
     stop: Arc<AtomicBool>,
     runtime_closer: Option<naui::ChannelCloser>,
     runtime_worker: Option<JoinHandle<()>>,
@@ -581,23 +704,13 @@ impl DockApp {
         let now = self.clock.as_ref().map(|c| c.now()).unwrap_or_else(Utc::now);
         let demo = self.state.borrow().demo;
         if !demo {
-            self.live_histories.retain(|id, _| snapshot.providers.iter().any(|p| p.catalog.id == *id && live_series(p).is_some()));
             for provider in &snapshot.providers {
-                let Some(series) = live_series(provider) else { continue };
-                let Some((window, usage)) = live_window(provider) else { continue };
-                let Some(at) = provider.updated_at else { continue };
-                let entry = self.live_histories.entry(provider.catalog.id.clone())
-                    .or_insert_with(|| (series.clone(), UsageHistory::new()));
-                if entry.0 != series { *entry = (series.clone(), UsageHistory::new()); }
-                entry.1.record(&series, window, usage.used, at.fixed_offset());
+                self.live_histories.entry(provider.catalog.id.clone()).or_default().observe(provider);
             }
         }
         let providers: Vec<_> = snapshot.providers.iter()
             .filter(|p| has_visible_quota(p))
-            .map(|p| {
-                let history = self.live_histories.get(&p.catalog.id).map_or(&*self.history, |entry| &entry.1);
-                provider_view(p, history, now, demo)
-            })
+            .map(|p| provider_view(p, self.live_histories.get(&p.catalog.id), now, demo))
             .collect();
         let changed = {
             let mut state = self.state.borrow_mut();
@@ -895,7 +1008,7 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
     let app = Rc::new(RefCell::new(DockApp {
         ui: ui.clone(), state: state.clone(), bar, tip,
         bar_canvas: bar_canvas.clone(), tip_canvas: tip_canvas.clone(), layout: layout.clone(),
-        coordinator: None, clock: None, history: Arc::new(UsageHistory::new()), live_histories: Default::default(), stop: Arc::new(AtomicBool::new(false)),
+        coordinator: None, clock: None, live_histories: Default::default(), stop: Arc::new(AtomicBool::new(false)),
         runtime_closer: None, runtime_worker: None, demo_timer: None, watch_timer: None, shell: None,
         shell_closer: None, shell_worker: None, edge: None, edge_worker: None, persistence,
         stopped: false, bar_visible: false, tip_visible: false,
@@ -959,21 +1072,20 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
 
     // Runtime wiring. Demo drives the real coordinator with an accelerated clock.
     let initial_history = crate::persistence::fresh_history();
-    let (coordinator, clock, history): (Coordinator, Option<Arc<crate::sources::SyntheticClock>>, Arc<UsageHistory>) = if demo {
-        let (coordinator, clock, history) = crate::sources::demo_coordinator(entries.clone()).map_err(|e| naui::Error::new("construct demo", e))?;
-        (coordinator, Some(clock), history)
+    let (coordinator, clock) = if demo {
+        let (coordinator, clock, _) = crate::sources::demo_coordinator(entries.clone()).map_err(|e| naui::Error::new("construct demo", e))?;
+        (coordinator, Some(clock))
     } else {
-        let (coordinator, clock, history, _) = crate::sources::coordinator(entries, options.live, false, options.rust_credentials, initial_history).map_err(|e| naui::Error::new("construct runtime", e))?;
+        let (coordinator, clock, _, _) = crate::sources::coordinator(entries, options.live, false, options.rust_credentials, initial_history).map_err(|e| naui::Error::new("construct runtime", e))?;
         if let Some(home) = options.claude_home.as_ref() {
             let source = quotra_claude_source::StatuslineFallbackSource::new(home.clone())
                 .map_err(|_| naui::Error::new("configure Claude fallback", "invalid selected Claude home or HTTPS initialization failed"))?;
             coordinator.set_source("claude", Some(crate::sources::wrap_source("claude", Arc::new(source))))
                 .map_err(|_| naui::Error::new("configure Claude fallback", "Claude provider is unavailable"))?;
         }
-        (coordinator, clock, history)
+        (coordinator, clock)
     };
     app.borrow_mut().clock = clock.clone();
-    app.borrow_mut().history = history.clone();
     let rx = coordinator.subscribe_bounded(8);
     let stop = app.borrow().stop.clone();
     let weak_runtime = Rc::downgrade(&app);

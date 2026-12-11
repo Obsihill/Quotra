@@ -201,6 +201,26 @@ fn forward_rpc_lines(mut reader: impl BufRead, tx: mpsc::SyncSender<Result<Strin
 /// Run line-oriented JSON-RPC with a nominal 20-second receive deadline. The caller may
 /// pass a synthetic executable; no stdout/stderr is printed or included in errors.
 pub fn fetch_app_server(exe: &Path, codex_home: &Path, now: DateTime<Utc>) -> FetchResult {
+    fetch_app_server_inner(exe, codex_home, now, None)
+}
+
+/// Identity is returned separately so quota results never expose account identifiers.
+pub fn fetch_app_server_bound(exe: &Path, codex_home: &Path, now: DateTime<Utc>) -> (FetchResult, Option<String>) {
+    let mut identity = None;
+    let result = fetch_app_server_inner(exe, codex_home, now, Some(&mut identity));
+    (result, identity)
+}
+
+fn app_server_account_identity(account: &Node) -> Option<String> {
+    if account.get("type")?.as_str()? != "chatgpt" { return None; }
+    let email = account.get("email")?.as_str()?.trim();
+    if email.is_empty() || email.len() > 320 { return None; }
+    let plan = account.get("planType").and_then(Node::as_str).unwrap_or("");
+    if plan.len() > 64 { return None; }
+    Some(format!("{email}\0{plan}"))
+}
+
+fn fetch_app_server_inner(exe: &Path, codex_home: &Path, now: DateTime<Utc>, identity: Option<&mut Option<String>>) -> FetchResult {
     let mut command=Command::new(exe); command.arg("app-server").env("CODEX_HOME",codex_home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
     let mut child=match command.spawn(){Ok(p)=>p,Err(_)=>return FetchResult::fail(FetchStatus::NoCredential,"설치된 Codex 클라이언트를 실행할 수 없습니다.")};
@@ -233,6 +253,18 @@ pub fn fetch_app_server(exe: &Path, codex_home: &Path, now: DateTime<Utc>) -> Fe
         if account.as_object().is_none() || account.get("type").is_some_and(|t| !t.is_null() && t.as_str().is_none()) {return Err(ProviderError("Codex RPC invalid account".into()))}
         if account.get("type").and_then(Node::as_str)==Some("apiKey"){return Err(ProviderError("Codex가 API 키로 로그인되어 있습니다.".into()))}
         send(&mut input,json!({"id":3,"method":"account/rateLimits/read"}))?;let quota_reply=reply(&rx,3,deadline)?;let result=quota_reply.get("result").expect("reply validates result");let bucket=select_bucket_node(result)?;let mut usage=parse_node(bucket,now).map_err(|_|ProviderError("Codex가 숫자로 된 사용 한도를 반환하지 않았습니다.".into()))?;if let Some(p)=account.get("planType").and_then(Node::as_str){usage.plan=p.into()}
+        if let Some(identity) = identity {
+            if let Some(before) = app_server_account_identity(account) {
+                send(&mut input,json!({"id":4,"method":"account/read","params":{"refreshToken":false}}))?;
+                let after = reply(&rx,4,deadline)?;
+                let after = after.get("result").and_then(|r| r.get("account")).and_then(app_server_account_identity);
+                if after.as_ref() != Some(&before) {
+                    return Err(ProviderError("Codex account changed during quota lookup".into()));
+                }
+                *identity = Some(before);
+            }
+        }
+
         Ok(FetchResult {status:FetchStatus::Ok,usage:Some(usage),detail:"Codex 클라이언트 로그인으로 조회".into(),endpoint:"codex:account/rateLimits/read".into(),raw_json:None})
     })();
     drop(rx); // A later frame handoff fails; this cannot interrupt a blocked OS read.

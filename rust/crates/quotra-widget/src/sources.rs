@@ -136,6 +136,7 @@ pub fn coordinator(catalog: Vec<CatalogEntry>, live: bool, smoke: bool, rust_cre
                     sources.push(("codex".into(), Arc::new(CodexForecastSource {
                         http: http.clone(),
                         fallback: ProviderSource::codex(http.clone(), CodexAuth::Discover),
+                        app_binding: std::sync::Mutex::new((None, 0)),
                         binding: std::sync::Mutex::new((None, 0)),
                     })));
                 }
@@ -165,6 +166,7 @@ pub fn coordinator(catalog: Vec<CatalogEntry>, live: bool, smoke: bool, rust_cre
 struct CodexForecastSource {
     http: SharedTransport,
     fallback: ProviderSource,
+    app_binding: std::sync::Mutex<(Option<zeroize::Zeroizing<String>>, u64)>,
     binding: std::sync::Mutex<(Option<codex::Credential>, u64)>,
 }
 
@@ -192,7 +194,29 @@ impl UsageSource for CodexForecastSource {
                 return Ok(snapshot);
             }
         }
-        binding.0 = None;
+        if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+        let mut app_binding = self.app_binding.lock().unwrap();
+        if let Some((exe, home)) = codex::find_executable().zip(path.as_ref().and_then(|p| p.parent())) {
+            let now = Utc::now();
+            let (result, identity) = codex::fetch_app_server_bound(&exe, home, now);
+            if result.detail == "Codex account changed during quota lookup" {
+                app_binding.0 = None;
+                return Err(FetchError::NotConnected("Codex account changed".into()));
+            }
+            if let Some(usage) = result.usage {
+                let mut snapshot = usage.snapshot(now, "Codex usage retrieved");
+                snapshot.history_key = None;
+                if let Some(identity) = identity.map(zeroize::Zeroizing::new) {
+                    if app_binding.0.as_deref() != Some(&*identity) {
+                        app_binding.1 = app_binding.1.checked_add(1)
+                            .ok_or_else(|| FetchError::Failed("Codex history generation exhausted".into()))?;
+                        app_binding.0 = Some(identity);
+                    }
+                    snapshot.history_key = Some(format!("codex-app-local-{}", app_binding.1));
+                }
+                return Ok(snapshot);
+            }
+        }
         if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
         let mut snapshot = self.fallback.fetch(cancel)?;
         snapshot.history_key = None;

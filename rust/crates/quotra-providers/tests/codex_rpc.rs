@@ -163,3 +163,16 @@ fn codex_completes_after_stdout_notifications_and_stderr_flood() {
     assert_eq!(result.status, FetchStatus::Ok, "{}", result.detail);
     assert_eq!(result.usage.unwrap().plan, "plus");
 }
+#[cfg(feature = "fixture")]
+#[test]
+fn forecast_binding_requires_the_same_account_before_and_after_quota() {
+    use quotra_providers::codex;
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_synthetic-codex-server"));
+    for (mode, expected) in [("fake-bound", true), ("fake-account-switch", false)] {
+        let (result, binding) = codex::fetch_app_server_bound(
+            exe, std::path::Path::new(mode), chrono::Utc::now(),
+        );
+        assert_eq!(result.ok(), expected);
+        assert_eq!(binding.is_some(), expected);
+    }
+}

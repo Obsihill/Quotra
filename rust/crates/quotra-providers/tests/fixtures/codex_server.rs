@@ -26,7 +26,12 @@ fn main() {
             "account/read" => {
                 assert_eq!(v["params"]["refreshToken"], false);
                 let account_type = if mode.ends_with("fake-api") { "apiKey" } else { "chatgpt" };
-                let account = if mode.ends_with("fake-no-account") { serde_json::Value::Null }
+                let account = if mode.ends_with("fake-bound") || mode.ends_with("fake-account-switch") {
+                    let email = if mode.ends_with("fake-account-switch") && v["id"] == 4 {
+                        "second@example.invalid"
+                    } else { "first@example.invalid" };
+                    serde_json::json!({"type":"chatgpt","email":email,"planType":"plus"})
+                } else if mode.ends_with("fake-no-account") { serde_json::Value::Null }
                     else if mode.ends_with("fake-account-string") { serde_json::json!("not-an-account") }
                     else if mode.ends_with("fake-account-array") { serde_json::json!([]) }
                     else if mode.ends_with("fake-account-number") { serde_json::json!(42) }
@@ -39,7 +44,7 @@ fn main() {
                     else if mode.ends_with("fake-type-null") { serde_json::json!({"type":null}) }
                     else if mode.ends_with("fake-type-unknown") { serde_json::json!({"type":"other"}) }
                     else { serde_json::json!({"type":account_type,"planType":"plus"}) };
-                Some(serde_json::json!({"id":2,"result":{"account":account}}))
+                Some(serde_json::json!({"id":v["id"],"result":{"account":account}}))
             }
             "account/rateLimits/read" => {
                 if mode.ends_with("fake-depth-safe") || mode.ends_with("fake-depth-outside") || mode.ends_with("fake-depth-inside") || mode.ends_with("fake-json-trailing") {
