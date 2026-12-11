@@ -223,6 +223,11 @@ impl Bridge {
         if binding.bytes != fp.as_bytes() {
             return Err(Error::Changed);
         }
+        // Claude Code initially omits quota fields. Keep the last valid sample
+        // from another session until it expires or newer usage arrives.
+        if sample.get("five_hour").is_none() && sample.get("seven_day").is_none() {
+            return Ok(());
+        }
         let data = serde_json::to_vec(&sample).map_err(|_| Error::InvalidInput)?;
         if data.len() as u64 > MAX_SAMPLE_BYTES {
             return Err(Error::TooLarge);

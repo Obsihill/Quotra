@@ -120,6 +120,46 @@ fn run<T: UsageTransport + Send + 'static>(
 }
 
 #[test]
+fn widget_reads_claude_code_statusline_and_rotates_the_history_after_a_login_change() {
+    let home = Home::new();
+    fs::remove_file(home.0.join("quotra/statusline-usage.json")).unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
+    let fetch_clock = now.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = StatuslineFallbackSource::build(
+        home.0.clone(), Fake { status: 200, calls: calls.clone(), change: None },
+        move || fetch_clock.load(Ordering::SeqCst), BindingMode::FollowLogin,
+    ).unwrap();
+    let oauth = run(&source).unwrap();
+    assert_eq!(oauth.primary.unwrap().used, 0.42);
+    let key = oauth.history_key.unwrap();
+    assert!(key.starts_with("claude-local-"));
+
+    now.store(NOW + 60, Ordering::SeqCst);
+    let captured = instant(NOW + 60).unwrap();
+    Bridge::new(&home.0, "test").unwrap().collect(&json!({
+        "session_id":"synthetic-session", "rate_limits":{
+            "five_hour":{"used_percentage":23.5,"resets_at":NOW+1000},
+            "seven_day":{"used_percentage":44,"resets_at":NOW+2000},
+        }
+    }).to_string(), captured).unwrap();
+    let local = run(&source).unwrap();
+    assert_eq!(local.history_key.as_deref(), Some(key.as_str()));
+    assert_eq!(local.note.as_deref(), Some(STATUSLINE_NOTE));
+    assert_eq!(local.primary.unwrap().used, 0.44);
+    assert_eq!(local.secondary.unwrap().used, 0.235);
+    assert_eq!(local.captured_at, Some(captured));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "a fresh status line does not call OAuth");
+
+    home.credential("synthetic-next-login", NOW + 10000);
+    assert!(matches!(run(&source), Err(FetchError::NotConnected(_))));
+    let next = run(&source).unwrap();
+    assert_eq!(next.primary.unwrap().used, 0.42);
+    assert_ne!(next.history_key.as_deref(), Some(key.as_str()));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn oauth_priority_and_statusline_fallback_preserve_times_and_never_write() {
     let home = Home::new();
     let entries = home.entries();

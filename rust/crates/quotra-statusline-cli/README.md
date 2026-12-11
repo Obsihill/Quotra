@@ -1,11 +1,10 @@
 # quotra-statusline-cli
 
-Independent, explicit CLI adapter for the `quotra-statusline` bridge. It has no
-GUI, automatic home discovery, background job, credential refresh or production
-network request. It is **not installed or enabled automatically**. The only
-credential access is an explicit `collect` reading the selected home's
-`.credentials.json`; it never writes credentials. No operation reads live user
-state during tests.
+CLI adapter for the `quotra-statusline` bridge. The Windows Quotra installer
+includes this helper and `claude-statusline.ps1`. Claude Code uses them after
+the user configures its status line. The collector reads `.credentials.json`
+to bind observations and writes quota data and session bindings. Tests use
+disposable local Claude homes and simulated input.
 
 ## Comparison with original
 
@@ -35,6 +34,9 @@ differential test or real Claude invocation has been performed.
 * `quotra-statusline-cli collect --home ABSOLUTE_TRUSTED_HOME` — same output;
   explicitly allow the bridge to read that home's `.credentials.json` and create
   or update session bindings and quota sample there. Does not alter settings.
+* `quotra-statusline-cli collect-default` — use the current Claude Code home,
+  honoring `CLAUDE_CONFIG_DIR` or the standard profile. The packaged PowerShell
+  script uses this command unless an explicit `-ClaudeHome` is provided.
 * `quotra-statusline-cli install --home ABSOLUTE_TRUSTED_HOME --command EXACT_COMMAND`
   and `quotra-statusline-cli remove --home ABSOLUTE_TRUSTED_HOME --command EXACT_COMMAND`
   — explicitly change that home's `settings.json`. `EXACT_COMMAND` is stored as
@@ -45,7 +47,7 @@ differential test or real Claude invocation has been performed.
   Never put credentials or other secrets in command arguments; they can be visible
   in process listings and, for install, settings.
 
-No arguments are optional and argument order is exact. `install` refuses an
+Argument order is exact. `install` refuses an
 unrelated non-null statusline; `remove` leaves an unrelated command untouched.
 Bridge restrictions and residual races apply; see `../quotra-statusline/README.md`.
 For example, a home and every ancestor must be trusted against adversarial writes:

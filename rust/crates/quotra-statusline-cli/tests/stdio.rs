@@ -42,8 +42,10 @@ fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_quotra-statusline-cli"))
 }
 fn invoke(args: &[&str], data: &[u8]) -> Output {
-    let mut child = command()
-        .args(args)
+    invoke_command(command().args(args), data)
+}
+fn invoke_command(command: &mut Command, data: &[u8]) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -114,6 +116,32 @@ fn stdio_collects_only_quota_and_displays() {
         fs::read(home.join("quotra/statusline-usage.json")).unwrap(),
         raw
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn bundled_powershell_passes_stdin_and_empty_quota_does_not_replace_the_sample() {
+    let scratch = Scratch::new();
+    scratch.seed();
+    let installed = scratch.0.join("Quotra programs");
+    fs::create_dir(&installed).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_quotra-statusline-cli"), installed.join("quotra-statusline-cli.exe")).unwrap();
+    let script = installed.join("claude-statusline.ps1");
+    fs::write(&script, include_bytes!("../../../tools/release/claude-statusline.ps1")).unwrap();
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let run = |data: &[u8]| invoke_command(Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"])
+        .arg(&script).env("CLAUDE_CONFIG_DIR", scratch.home()), data);
+    let result = run(&payload("official-json"));
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("5h: 23.4% | 7d: 80%"));
+    let sample = scratch.home().join("quotra/statusline-usage.json");
+    let first = fs::read(&sample).unwrap();
+    let result = run(br#"{"session_id":"before-first-response","context_window":{"used_percentage":8}}"#);
+    assert!(result.status.success());
+    assert_eq!(fs::read(sample).unwrap(), first);
+    assert!(!scratch.home().join("settings.json").exists());
 }
 
 #[test]

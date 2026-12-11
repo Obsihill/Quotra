@@ -3,6 +3,8 @@ use crate::{fingerprint, usage::{parse_usage_value, Snapshot}, Error};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
+pub const MAX_SAMPLE_AGE: chrono::Duration = chrono::Duration::minutes(2);
+
 /// Render the model name and rate limits printed by the native statusline
 /// collector. The input may contain private data and must never be logged.
 pub fn display_line(input: &str) -> Result<String, Error> {
@@ -26,6 +28,14 @@ pub fn display_line(input: &str) -> Result<String, Error> {
 pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
+
+fn window_values(window: &Value, now: DateTime<Utc>) -> Option<(f64, DateTime<Utc>)> {
+    let percent = window.get("used_percentage")?.as_f64().filter(|value| (0.0..=100.0).contains(value))?;
+    let seconds = window.get("resets_at")?.as_i64().filter(|seconds| (1..=253_402_300_799).contains(seconds))?;
+    let reset = Utc.timestamp_opt(seconds, 0).single().filter(|reset| *reset > now)?;
+    Some((percent, reset))
+}
+
 /// Creates a sample with quota fields only. A preexisting session binding must
 /// match; never rebind a session after the credentials change. Publication must
 /// additionally check credentials again immediately before its atomic rename.
@@ -39,9 +49,9 @@ pub fn collect_sample(input: &str, credential_bytes: &[u8], session_binding: Opt
     sample.insert("credential_fingerprint".into(), json!(fp));
     if let Some(limits) = root.get("rate_limits").and_then(Value::as_object) {
         for name in ["five_hour", "seven_day"] {
-            if let Some(w) = limits.get(name).and_then(Value::as_object) {
-                if let (Some(used), Some(resets)) = (w.get("used_percentage").filter(|v| v.is_number()), w.get("resets_at").filter(|v| v.is_number())) {
-                    sample.insert(name.into(), json!({"used_percentage":used, "resets_at":resets}));
+            if let Some(window) = limits.get(name) {
+                if window_values(window, now).is_some() {
+                    sample.insert(name.into(), json!({"used_percentage":window["used_percentage"], "resets_at":window["resets_at"]}));
                 }
             }
         }
@@ -56,13 +66,10 @@ pub fn read_sample(input: &str, credential_bytes: &[u8], now: DateTime<Utc>) -> 
     let fp = fingerprint(credential_bytes);
     if root.get("credential_fingerprint")?.as_str()? != fp { return None; }
     let captured = DateTime::parse_from_rfc3339(root.get("captured_at")?.as_str()?).ok()?.with_timezone(&Utc);
-    if captured > now + chrono::Duration::seconds(5) || now.signed_duration_since(captured) > chrono::Duration::minutes(2) { return None; }
+    if captured > now + chrono::Duration::seconds(5) || now.signed_duration_since(captured) > MAX_SAMPLE_AGE { return None; }
     let mut normalized = Map::new();
     for name in ["five_hour", "seven_day"] {
-        let Some(window) = root.get(name).and_then(Value::as_object) else { continue };
-        let Some(percent) = window.get("used_percentage").and_then(Value::as_f64).filter(|x| x.is_finite() && (0.0..=100.0).contains(x)) else { continue };
-        let Some(seconds) = window.get("resets_at").and_then(Value::as_i64).filter(|s| *s > 0 && *s <= 253_402_300_799) else { continue };
-        let Some(reset) = Utc.timestamp_opt(seconds, 0).single().filter(|t| *t > now) else { continue };
+        let Some((percent, reset)) = root.get(name).and_then(|window| window_values(window, now)) else { continue };
         normalized.insert(name.into(), json!({"utilization":percent,"resets_at":reset.to_rfc3339()}));
     }
     if normalized.is_empty() { return None; }

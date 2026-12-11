@@ -3,7 +3,8 @@ use std::{path::PathBuf, sync::{Arc, OnceLock, atomic::{AtomicU64, Ordering}}, t
 use chrono::{DateTime, Utc};
 use quotra_app_core::CatalogEntry;
 use quotra_claude::{oauth::{parse_credential, Credential}, usage::{CredentialSource, UsageResponse, UsageTransport}, Error as ClaudeError};
-use quotra_claude_source::ClaudeSource;
+use quotra_claude::{credential_file::{CredentialPathProvider, SystemPaths}, usage::HttpsUsageTransport};
+use quotra_claude_source::{ClaudeSource, StatuslineFallbackSource};
 use quotra_core::UsageHistory;
 use quotra_provider_sources::{CodexAuth, CodexBackend, ProviderSource, SharedStore, SharedTransport};
 use quotra_providers::{auth::{CredentialStore, WindowsVault}, codex, http::{HttpTransport, Request, Response, Transport}, ProviderError};
@@ -151,11 +152,7 @@ pub fn coordinator(catalog: Vec<CatalogEntry>, live: bool, smoke: bool, rust_cre
                 }
             }
             if enabled(&catalog, "claude") {
-                let claude: Arc<dyn UsageSource> = match ClaudeSource::system() {
-                    Ok(source) => Arc::new(source),
-                    Err(_) => Arc::new(ClaudeInitFailure),
-                };
-                add_claude(&catalog, &mut sources, claude, false);
+                sources.push(("claude".into(), Arc::new(SystemClaudeSource::default())));
             }
         }
     }
@@ -347,10 +344,28 @@ fn add_claude(catalog: &[CatalogEntry], out: &mut Vec<(String, Arc<dyn UsageSour
         out.push(("claude".into(), if smoke { wrap_smoke_source("claude", source) } else { wrap_source("claude", source) }));
     }
 }
-struct ClaudeInitFailure;
-impl UsageSource for ClaudeInitFailure {
-    fn fetch(&self, _: &CancellationToken) -> Result<quotra_providers::ProviderSnapshot, FetchError> {
-        Err(FetchError::Failed("Claude HTTPS client initialization failed".into()))
+#[derive(Default)]
+struct SystemClaudeSource {
+    active: std::sync::Mutex<Option<(PathBuf, StatuslineFallbackSource<HttpsUsageTransport>)>>,
+}
+
+impl UsageSource for SystemClaudeSource {
+    fn fetch(&self, cancel: &CancellationToken) -> Result<quotra_providers::ProviderSnapshot, FetchError> {
+        let mut active = self.active.lock().map_err(|_| FetchError::Failed("Claude source unavailable".into()))?;
+        let home = SystemPaths.credential_path().ok().and_then(|path| path.parent().map(PathBuf::from));
+        let Some(home) = home else {
+            *active = None;
+            return Err(FetchError::NotConnected("Claude Code profile unavailable".into()));
+        };
+        if let Some((current, source)) = active.as_ref() {
+            if *current == home { return source.fetch(cancel); }
+            *active = None;
+            return Err(FetchError::NotConnected("Claude Code profile changed".into()));
+        }
+        let source = StatuslineFallbackSource::for_widget(home.clone())?;
+        let result = source.fetch(cancel);
+        *active = Some((home, source));
+        result
     }
 }
 struct FakeClaudeCredentials;

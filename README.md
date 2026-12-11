@@ -15,11 +15,31 @@
 
 1. [GitHub Releases](https://github.com/Obsihill/Quotra/releases)에서 `Quotra-Rust-Setup-버전-win-x64.exe`를 받아 실행합니다.
 2. 화면 맨 위에서 마우스를 좌우로 흔들어 방향을 두 번 바꾸거나 **Ctrl + Alt + F9**를 누릅니다.
-3. 서비스 이름을 클릭하면 잔여량과 초기화까지 남은 시간을 볼 수 있습니다.
+3. 서비스 이름을 클릭하면 잔여량과 초기화 시간을 볼 수 있습니다. 사용량 변화가 확인되면 예상 소진 시간도 표시합니다.
 
 ![포인터가 화면 상단에서 방향을 두 번 바꾸자 Quotra가 열리고, ChatGPT를 클릭하자 상세 화면이 나타납니다.](docs/readme/gesture.gif)
 
 실제 사용량을 가져온 서비스만 표시합니다. 위젯의 빈 곳을 끌어 옮길 수 있고, 우클릭에서 테마 전환·새로고침·종료를 선택할 수 있습니다.
+
+<details>
+<summary>Claude Code 구독 한도 연결</summary>
+
+Windows에서 Claude Code에 로그인하면 Quotra가 5시간·주간 한도를 읽습니다. Claude Code 상태줄에 최신 한도가 들어오면 그 값을 우선 사용하고, 새 상태줄 값이 없으면 Claude Code 로그인으로 조회합니다.
+
+상태줄 연동을 사용하려면 Claude Code의 사용자 `settings.json`에 아래 `statusLine` 항목을 추가하세요. 경로는 실제 Quotra 설치 위치에 맞추세요. 이미 다른 상태줄을 쓰고 있다면 기존 설정을 유지하거나 필요한 경우에만 직접 교체하세요.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"C:/Users/your-name/AppData/Local/Programs/Quotra/claude-statusline.ps1\""
+  }
+}
+```
+
+Claude Code에서 응답을 한 번 받으면 상태줄에 구독 한도가 전달됩니다. Claude Code가 한도를 제공하는 구독이 필요합니다. [Claude Code 상태줄 문서](https://code.claude.com/docs/en/statusline#available-data)
+
+</details>
 
 ## 업데이트
 

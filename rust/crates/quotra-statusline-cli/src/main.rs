@@ -1,5 +1,6 @@
 //! An explicitly invoked stdio adapter; never discovers a home or logs input.
 use chrono::Utc;
+use quotra_claude::credential_file::{CredentialPathProvider, SystemPaths};
 use quotra_statusline::{display_line, Bridge, MAX_INPUT_BYTES};
 use std::{
     ffi::OsString,
@@ -39,19 +40,28 @@ fn input() -> Result<String, ()> {
     String::from_utf8(bytes).map_err(|_| ())
 }
 
+fn collect(home: PathBuf) -> i32 {
+    match Bridge::new(home, "explicit-collection-only") {
+        Ok(bridge) => render(Some(bridge)),
+        Err(_) => {
+            message("statusline: invalid home");
+            2
+        }
+    }
+}
+
 fn run(args: Vec<OsString>) -> i32 {
     // Rigid syntax avoids silently selecting a default home or command.
     let action = args.first().and_then(|s| s.to_str()).unwrap_or("");
     match action {
         "display" if args.len() == 1 => render(None),
         "collect" if args.len() == 3 && args[1] == "--home" => {
-            let home = PathBuf::from(&args[2]);
-            match Bridge::new(home, "explicit-collection-only") {
-                Ok(bridge) => render(Some(bridge)),
-                Err(_) => {
-                    message("statusline: invalid home");
-                    2
-                }
+            collect(PathBuf::from(&args[2]))
+        }
+        "collect-default" if args.len() == 1 => {
+            match SystemPaths.credential_path().ok().and_then(|path| path.parent().map(PathBuf::from)) {
+                Some(home) => collect(home),
+                None => render(None),
             }
         }
         "install" | "remove"

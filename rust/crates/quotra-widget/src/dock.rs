@@ -54,6 +54,7 @@ struct Provider {
     weekly: Option<f64>,
     reset_at: Option<DateTime<Utc>>,
     depletion: Depletion,
+    statusline: bool,
 }
 impl Provider {
     fn remaining(&self) -> Option<f64> { self.session.or(self.weekly) }
@@ -131,21 +132,37 @@ mod layout_tests {
     fn only_linked_enabled_providers_with_finite_quota_are_visible() {
         let mut provider = ProviderState::new(CatalogEntry::default(), false);
         provider.primary = Some(WindowUsage { used: 0.25, resets_at: None });
-        assert!(!has_visible_quota(&provider));
+        let now = chrono::Utc::now();
+        assert!(!has_visible_quota(&provider, now));
         provider.linked = true;
-        assert!(has_visible_quota(&provider));
+        assert!(has_visible_quota(&provider, now));
         provider.primary.as_mut().unwrap().used = f64::NAN;
-        assert!(!has_visible_quota(&provider));
+        assert!(!has_visible_quota(&provider, now));
         provider.secondary = Some(WindowUsage { used: 0.5, resets_at: None });
-        assert!(has_visible_quota(&provider));
+        assert!(has_visible_quota(&provider, now));
         provider.catalog.enabled = false;
-        assert!(!has_visible_quota(&provider));
+        assert!(!has_visible_quota(&provider, now));
     }
 }
 
-fn has_visible_quota(provider: &ProviderState) -> bool {
+fn has_visible_quota(provider: &ProviderState, now: DateTime<Utc>) -> bool {
     provider.catalog.enabled && provider.linked
-        && [&provider.primary, &provider.secondary].iter().any(|u| u.as_ref().is_some_and(|v| v.used.is_finite()))
+        && [&provider.primary, &provider.secondary].iter().any(|usage| visible_window(provider, usage.as_ref(), now).is_some())
+}
+
+fn is_claude_statusline(provider: &ProviderState) -> bool {
+    provider.catalog.id == "claude" && provider.note == quotra_claude_source::fallback::STATUSLINE_NOTE
+}
+
+fn visible_window<'a>(provider: &ProviderState, usage: Option<&'a quotra_providers::WindowUsage>, now: DateTime<Utc>) -> Option<&'a quotra_providers::WindowUsage> {
+    let usage = usage.filter(|window| window.used.is_finite())?;
+    if is_claude_statusline(provider) {
+        let captured = provider.updated_at?;
+        if now - captured > quotra_claude::statusline::MAX_SAMPLE_AGE || usage.resets_at.is_none_or(|at| at <= now) {
+            return None;
+        }
+    }
+    Some(usage)
 }
 
 fn dark_palette() -> (Color, Color, Color, Color, Color, Color) {
@@ -284,7 +301,8 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     p.set_text_align(Align::End);
     p.text(status, Point::new(TIP_W-12.0, 12.0), 11.0, color);
     p.set_text_align(Align::Start);
-    p.text("세션 잔여량", Point::new(12.0, 37.0), 11.0, muted);
+    let session_label = if provider.id == "claude" { "5시간 잔여량" } else { "세션 잔여량" };
+    p.text(session_label, Point::new(12.0, 37.0), 11.0, muted);
     p.set_text_align(Align::End);
     p.text(&percent_text(provider.session), Point::new(TIP_W-12.0, 37.0), 11.0, fg);
     fill_round(p, Rect::new(12.0,58.0,TIP_W-24.0,4.0), 2.0, divider);
@@ -315,6 +333,7 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     p.set_text_align(Align::Start);
     let note = if state.demo { "예시 데이터 · 현재 사용 패턴 기준" }
         else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { "쿼터 초기화가 소진보다 먼저 예정됨" }
+        else if provider.statusline { "Claude Code 상태줄에서 받은 한도" }
         else { "실시간 데이터 · 현재 사용 패턴 기준" };
     p.text(note, Point::new(12.0, 192.0), 10.0, muted);
 }
@@ -347,19 +366,27 @@ impl ViewState {
 fn initial_providers(entries: &[CatalogEntry]) -> Vec<Provider> {
     entries.iter().filter(|entry| entry.enabled).map(|entry| Provider {
         id: entry.id.clone(), name: entry.name.clone(), session: None, weekly: None,
-        reset_at: None, depletion: Depletion::Unavailable,
+        reset_at: None, depletion: Depletion::Unavailable, statusline: false,
     }).collect()
 }
 
 fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: DateTime<Utc>, demo: bool) -> Provider {
-    let secondary = state.secondary.as_ref().filter(|u| u.used.is_finite());
-    let primary = state.primary.as_ref().filter(|u| u.used.is_finite());
-    let session = secondary.or(primary).map(|u| (1.0 - u.used).clamp(0.0, 1.0));
-    let weekly = primary.map(|u| (1.0 - u.used).clamp(0.0, 1.0));
+    let secondary = visible_window(state, state.secondary.as_ref(), now);
+    let primary = visible_window(state, state.primary.as_ref(), now);
+    let (session, weekly) = if state.catalog.id == "claude" {
+        match state.primary_label.as_str() {
+            "5시간" => (primary, None),
+            _ => (secondary, primary),
+        }
+    } else {
+        (secondary.or(primary), primary)
+    };
+    let remaining = |window: &quotra_providers::WindowUsage| (1.0 - window.used).clamp(0.0, 1.0);
+    let (session, weekly) = (session.map(remaining), weekly.map(remaining));
     let reset_at = secondary.or(primary).and_then(|u| u.resets_at);
     let depletion = if demo {
         let rate = crate::sources::demo_session_rate(&state.catalog.id);
-        match session.filter(|_| rate > 0.0) {
+        match session.or(weekly).filter(|_| rate > 0.0) {
             Some(remaining) => {
                 let minutes = ((remaining * 6_000.0 / rate).round() as i64).max(1);
                 let resets_first = reset_at.is_some_and(|at| (at - now).num_minutes() <= minutes);
@@ -372,7 +399,7 @@ fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: Date
     };
     Provider {
         id: state.catalog.id.clone(), name: state.catalog.name.clone(), session, weekly,
-        reset_at, depletion,
+        reset_at, depletion, statusline: is_claude_statusline(state),
     }
 }
 
@@ -380,6 +407,7 @@ fn live_account(state: &ProviderState) -> Option<&str> {
     if !state.linked { return None; }
     let key = state.history_key.as_deref()?;
     let prefix = match state.catalog.id.as_str() {
+        "claude" => "claude-local-",
         "opencode-go" => "opencode-local-",
         "codex" if key.starts_with("codex-app-local-") => "codex-app-local-",
         "codex" => "codex-local-",
@@ -445,14 +473,17 @@ impl LiveHistory {
         if state.error.is_some() || live_account(state) != Some(self.account.as_str()) {
             return Depletion::Unavailable;
         }
-        let (window, usage) = if let Some(usage) = state.secondary.as_ref().filter(|usage| usage.used.is_finite()) {
+        let (window, usage) = if let Some(usage) = visible_window(state, state.secondary.as_ref(), now) {
             (UsageWindow::Secondary, usage)
-        } else if let Some(usage) = state.primary.as_ref().filter(|usage| usage.used.is_finite()) {
+        } else if let Some(usage) = visible_window(state, state.primary.as_ref(), now) {
             (UsageWindow::Primary, usage)
         } else {
             return Depletion::Unavailable;
         };
         let Some(history) = self.windows.get(&window) else { return Depletion::Collecting; };
+        if history.latest.is_some_and(|point| state.updated_at.is_some_and(|at| at < point.at)) {
+            return Depletion::Unavailable;
+        }
         let options = ForecastOptions {
             // Require a normally scheduled poll while allowing a little fetch-time variation.
             min_span: chrono::Duration::seconds(45),
@@ -535,6 +566,35 @@ mod live_forecast_tests {
         state.primary.as_mut().unwrap().used = 0.01;
         history.observe(&state);
         assert!(matches!(history.forecast(&state, state.updated_at.unwrap()), Depletion::Collecting));
+    }
+
+    #[test]
+    fn claude_statusline_forecasts_from_measured_windows_and_hides_stale_samples() {
+        let mut history = LiveHistory::default();
+        let mut state = provider("claude", "claude-local-1");
+        state.note = quotra_claude_source::fallback::STATUSLINE_NOTE.into();
+        let now = Utc::now();
+        let reset = now + Duration::hours(5);
+        state.primary_label = "5시간".into();
+        for (minutes, used) in [(-1, 0.23), (0, 0.24)] {
+            state.updated_at = Some(now + Duration::minutes(minutes));
+            state.primary = Some(WindowUsage { used, resets_at: Some(reset) });
+            history.observe(&state);
+        }
+        assert!(has_visible_quota(&state, now));
+        let view = provider_view(&state, Some(&history), now, false);
+        assert_eq!(percent_text(view.session), "76%");
+        assert_eq!(view.weekly, None);
+        assert_eq!(eta_text(&view), "약 1시간 16분");
+        assert!(!has_visible_quota(&state, now + Duration::minutes(3)));
+
+        state.primary_label = "주간".into();
+        state.history_key = Some("claude-local-2".into());
+        history.observe(&state);
+        let view = provider_view(&state, Some(&history), now, false);
+        assert_eq!(view.session, None);
+        assert_eq!(percent_text(view.weekly), "76%");
+        assert_eq!(eta_text(&view), "측정 중");
     }
 
     #[test]
@@ -709,7 +769,7 @@ impl DockApp {
             }
         }
         let providers: Vec<_> = snapshot.providers.iter()
-            .filter(|p| has_visible_quota(p))
+            .filter(|p| has_visible_quota(p, now))
             .map(|p| provider_view(p, self.live_histories.get(&p.catalog.id), now, demo))
             .collect();
         let changed = {
@@ -1078,9 +1138,9 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
     } else {
         let (coordinator, clock, _, _) = crate::sources::coordinator(entries, options.live, false, options.rust_credentials, initial_history).map_err(|e| naui::Error::new("construct runtime", e))?;
         if let Some(home) = options.claude_home.as_ref() {
-            let source = quotra_claude_source::StatuslineFallbackSource::new(home.clone())
+            let source = quotra_claude_source::StatuslineFallbackSource::for_widget(home.clone())
                 .map_err(|_| naui::Error::new("configure Claude fallback", "invalid selected Claude home or HTTPS initialization failed"))?;
-            coordinator.set_source("claude", Some(crate::sources::wrap_source("claude", Arc::new(source))))
+            coordinator.set_source("claude", Some(Arc::new(source)))
                 .map_err(|_| naui::Error::new("configure Claude fallback", "Claude provider is unavailable"))?;
         }
         (coordinator, clock)

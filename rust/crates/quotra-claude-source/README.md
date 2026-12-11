@@ -24,9 +24,20 @@ let source: Arc<dyn UsageSource> = Arc::new(ClaudeSource::system().unwrap());
 - Cancellation is polled before start, between credential/transport calls, and by the waiting caller roughly every 20 ms (subject to OS scheduling). The caller returns on cancellation and runtime shutdown need not wait for the detached blocking query. **This does not cancel a blocking file read or HTTP request already in progress**: it may continue using a credential after cancellation; there is a race between each check and operation. The supplied HTTPS transport enforces a 10-second request timeout, but filesystem reads (especially network filesystems) and injected implementations can block forever. One stuck worker retains the source and prevents subsequent polls of the same instance (they fail busy); it is never replaced by another overlapping worker. Recreating sources can create additional stuck workers and bypass that gate/backoff. No strict total execution budget or forced thread termination is provided. Worker panics use Rust's panic hook, so adapters must not put sensitive values in panic payloads.
 - The checked query verifies the credential against its source, not a server-authenticated identity. `SystemPaths` may inspect Windows environment registry entries on fetch, not on construction. Read-only file integrity and race limitations in `quotra-claude` still apply.
 
-## Explicit statusline fallback (partial, not automatic)
+## The widget's Claude Code lookup
 
-`StatuslineFallbackSource` is a separate `UsageSource`, not enabled by `ClaudeSource::system()` or by merely linking this crate. The application must explicitly select a trusted **absolute** Claude home and inject this source into the coordinator instead of `ClaudeSource`. It uses exactly that home's `.credentials.json` for OAuth and for `quotra-statusline::Bridge::read`; it never discovers a home, invokes the collector, reads settings, installs/removes a statusline, writes credentials, or creates/updates any file. An independently installed and running collector is required. No application/widget registers this source here.
+Quotra registers `StatuslineFallbackSource::for_widget` for the current Claude
+Code profile or the profile explicitly selected with `--claude-home`. It reads
+fresh, credential-bound statusline observations first, then uses the local Code
+OAuth login when a fresh observation is unavailable. The collector is bundled in
+the Windows installer and invoked by Claude Code once the user configures it.
+Both routes share one opaque, process-local generation for the checked login
+file. A detected login change clears the current values, and the next poll can
+bind the new login. The widget uses those generations for its in-memory forecast.
+
+## Explicit pinned statusline reader
+
+`StatuslineFallbackSource::new` is the pinned, read-only variant. It uses the caller-selected trusted absolute Claude home for OAuth and for `quotra-statusline::Bridge::read`. The application supplies a collector separately.
 
 ```rust,no_run
 use quotra_claude_source::StatuslineFallbackSource;

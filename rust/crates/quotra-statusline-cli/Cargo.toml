@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+quotra-claude = { path = "../quotra-claude" }
 quotra-statusline = { path = "../quotra-statusline" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 

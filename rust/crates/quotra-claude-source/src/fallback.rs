@@ -13,7 +13,7 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Mutex,
     },
     thread,
@@ -21,12 +21,54 @@ use std::{
 
 const BINDING_FAILED: &str = "Claude credential binding unavailable or changed";
 const CHANGED: &str = "Claude account changed; refresh login";
+pub const STATUSLINE_NOTE: &str = "Claude Code 상태줄에서 받은 한도";
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingMode {
+    Pinned,
+    FollowLogin,
+}
 
 enum Binding {
     Unbound,
-    Bound(String),
+    Bound { digest: String, generation: Option<u64> },
     Revoked,
+}
+
+impl Binding {
+    fn invalidate(&mut self, mode: BindingMode) {
+        if matches!(self, Self::Bound { .. }) {
+            *self = match mode {
+                BindingMode::Pinned => Self::Revoked,
+                BindingMode::FollowLogin => Self::Unbound,
+            };
+        }
+    }
+
+    fn accept(&mut self, digest: String, mode: BindingMode) -> Result<Option<u64>, FetchError> {
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
+        match self {
+            Self::Bound { digest: current, generation } if *current == digest => Ok(*generation),
+            Self::Bound { .. } => {
+                self.invalidate(mode);
+                Err(binding_failed())
+            }
+            Self::Revoked => Err(binding_failed()),
+            Self::Unbound => {
+                let generation = if mode == BindingMode::FollowLogin {
+                    let previous = NEXT_GENERATION
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                        .map_err(|_| binding_failed())?;
+                    Some(previous + 1)
+                } else {
+                    None
+                };
+                *self = Self::Bound { digest, generation };
+                Ok(generation)
+            }
+        }
+    }
 }
 
 /// Opt-in source bound to one explicitly selected trusted home. It does not
@@ -37,6 +79,7 @@ pub struct StatuslineFallbackSource<T> {
     oauth: ClaudeSource<FileCredentialSource<ExplicitPath>, T>,
     busy: Arc<AtomicBool>,
     binding: Arc<Mutex<Binding>>,
+    mode: BindingMode,
     clock: Clock,
 }
 impl<T> Clone for StatuslineFallbackSource<T> {
@@ -46,6 +89,7 @@ impl<T> Clone for StatuslineFallbackSource<T> {
             oauth: self.oauth.clone(),
             busy: self.busy.clone(),
             binding: self.binding.clone(),
+            mode: self.mode,
             clock: self.clock.clone(),
         }
     }
@@ -55,6 +99,15 @@ impl StatuslineFallbackSource<HttpsUsageTransport> {
     pub fn new(home: impl Into<PathBuf>) -> Result<Self, FetchError> {
         let transport = HttpsUsageTransport::new().map_err(super::classify)?;
         Self::with_transport(home, transport)
+    }
+
+    /// Use one history generation for the checked credential. A changed login
+    /// disconnects the old generation before the next poll can bind the new one.
+    pub fn for_widget(home: impl Into<PathBuf>) -> Result<Self, FetchError> {
+        let transport = HttpsUsageTransport::new().map_err(super::classify)?;
+        Self::build(
+            home.into(), transport, || Utc::now().timestamp(), BindingMode::FollowLogin,
+        )
     }
 }
 impl<T> StatuslineFallbackSource<T> {
@@ -66,7 +119,15 @@ impl<T> StatuslineFallbackSource<T> {
         transport: T,
         clock: impl Fn() -> i64 + Send + Sync + 'static,
     ) -> Result<Self, FetchError> {
-        let home = home.into();
+        Self::build(home.into(), transport, clock, BindingMode::Pinned)
+    }
+
+    fn build(
+        home: PathBuf,
+        transport: T,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+        mode: BindingMode,
+    ) -> Result<Self, FetchError> {
         // The bridge validates the home without touching the filesystem. Its
         // required command is unused by read(); no settings are consulted.
         Bridge::new(home.clone(), "quotra-read-only").map_err(|_| binding_failed())?;
@@ -82,6 +143,7 @@ impl<T> StatuslineFallbackSource<T> {
             oauth,
             busy: Arc::new(AtomicBool::new(false)),
             binding: Arc::new(Mutex::new(Binding::Unbound)),
+            mode,
             clock,
         })
     }
@@ -92,11 +154,9 @@ fn binding_failed() -> FetchError {
 
 // Once an established binding becomes unreliable, do not revive it even if
 // the old file subsequently reappears. Clones share this latch.
-fn revoke(binding: &Mutex<Binding>) -> FetchError {
+fn revoke(binding: &Mutex<Binding>, mode: BindingMode) -> FetchError {
     if let Ok(mut state) = binding.lock() {
-        if matches!(*state, Binding::Bound(_)) {
-            *state = Binding::Revoked;
-        }
+        state.invalidate(mode);
     }
     binding_failed()
 }
@@ -212,7 +272,7 @@ fn fresh(value: &quotra_claude::usage::Snapshot, now: DateTime<Utc>) -> bool {
         return false;
     };
     if captured > now + Duration::seconds(5)
-        || now.signed_duration_since(captured) > Duration::minutes(2)
+        || now.signed_duration_since(captured) > quotra_claude::statusline::MAX_SAMPLE_AGE
     {
         return false;
     }
@@ -223,14 +283,42 @@ fn fresh(value: &quotra_claude::usage::Snapshot, now: DateTime<Utc>) -> bool {
     .iter()
     .all(|w| w.resets_at.is_some_and(|r| r > now))
 }
-// A fresh opaque key for EACH accepted observation prevents app-core's
-// unconditional sampler from joining source/account histories or building a
-// multi-point forecast. See README for the memory and persistence caveats.
-fn isolate(mut value: ProviderSnapshot) -> ProviderSnapshot {
-    value.history_key = Some(format!(
-        "claude-ephemeral-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+
+fn statusline_sample(
+    home: &Path,
+    before: &FileState,
+    clock: &dyn Fn() -> i64,
+    binding: &Mutex<Binding>,
+    mode: BindingMode,
+) -> Result<Option<ProviderSnapshot>, FetchError> {
+    let bridge = Bridge::new(home, "quotra-read-only").map_err(|_| binding_failed())?;
+    let now = instant(clock()).ok_or_else(binding_failed)?;
+    let sample = bridge.read(now);
+    if !unchanged(home, before) {
+        return Err(revoke(binding, mode));
+    }
+    let sample = match sample {
+        Ok(sample) => sample,
+        Err(_) if mode == BindingMode::FollowLogin => return Ok(None),
+        Err(_) => return Err(revoke(binding, mode)),
+    };
+    let now = instant(clock()).ok_or_else(binding_failed)?;
+    Ok(sample.filter(|value| fresh(value, now)).map(|mut value| {
+        value.note = Some(match mode {
+            BindingMode::Pinned => "Claude 상태줄에서 받은 한도 · OAuth 조회 실패",
+            BindingMode::FollowLogin => STATUSLINE_NOTE,
+        }.into());
+        snapshot(value)
+    }))
+}
+
+// Pinned callers keep isolated observations. The widget uses the checked
+// credential generation and never exports the credential digest to the UI.
+fn assign_history(mut value: ProviderSnapshot, generation: Option<u64>) -> ProviderSnapshot {
+    value.history_key = Some(match generation {
+        Some(id) => format!("claude-local-{id}"),
+        None => format!("claude-ephemeral-{}", uuid::Uuid::new_v4().simple()),
+    });
     value
 }
 impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
@@ -253,6 +341,7 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
         let oauth = self.oauth.clone();
         let clock = self.clock.clone();
         let binding = self.binding.clone();
+        let mode = self.mode;
         let worker_cancel = cancelled.clone();
         let (send, receive) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
@@ -266,38 +355,34 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
                             return Err(binding_failed());
                         }
                     }
-                    let before = initial(&home).map_err(|_| revoke(&binding))?;
-                    // Never silently switch even between polls. A fresh source and
-                    // coordinator invalidation are required after any byte change.
-                    {
-                        let mut bound = binding.lock().map_err(|_| binding_failed())?;
-                        let digest = quotra_claude::fingerprint(&before.bytes);
-                        match &*bound {
-                            Binding::Bound(old) if old != &digest => {
-                                *bound = Binding::Revoked;
-                                return Err(binding_failed());
-                            }
-                            Binding::Unbound => *bound = Binding::Bound(digest),
-                            Binding::Revoked => return Err(binding_failed()),
-                            _ => (),
-                        }
-                    }
+                    let before = initial(&home).map_err(|_| revoke(&binding, mode))?;
+                    let generation = binding.lock().map_err(|_| binding_failed())?
+                        .accept(quotra_claude::fingerprint(&before.bytes), mode)?;
                     if worker_cancel() {
                         return Err(FetchError::Failed(CANCELLED.into()));
                     }
+                    if mode == BindingMode::FollowLogin {
+                        let sample = statusline_sample(&home, &before, &*clock, &binding, mode)?;
+                        if worker_cancel() {
+                            return Err(FetchError::Failed(CANCELLED.into()));
+                        }
+                        if let Some(value) = sample {
+                            return Ok(assign_history(value, generation));
+                        }
+                    }
                     let oauth_result = oauth.run(worker_cancel.clone());
                     if !unchanged(&home, &before) {
-                        return Err(revoke(&binding));
+                        return Err(revoke(&binding, mode));
                     }
                     if matches!(&oauth_result, Err(FetchError::NotConnected(s)) if s == CHANGED) {
-                        revoke(&binding);
+                        revoke(&binding, mode);
                         return oauth_result;
                     }
                     if worker_cancel() {
                         return Err(FetchError::Failed(CANCELLED.into()));
                     }
                     match oauth_result {
-                        Ok(value) => Ok(isolate(value)),
+                        Ok(value) => Ok(assign_history(value, generation)),
                         Err(err) => {
                             // Never turn cancellation, a still-running operation, or a
                             // detected switch into a success, even if a sample exists.
@@ -305,23 +390,8 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
                             {
                                 return Err(err);
                             }
-                            let bridge = Bridge::new(home.clone(), "quotra-read-only")
-                                .map_err(|_| binding_failed())?;
-                            let now = instant(clock()).ok_or_else(binding_failed)?;
-                            let sample = bridge.read(now).map_err(|_| revoke(&binding))?;
-                            if !unchanged(&home, &before) {
-                                return Err(revoke(&binding));
-                            }
-                            let now = instant(clock()).ok_or_else(binding_failed)?;
-                            match sample.filter(|v| fresh(v, now)) {
-                                Some(mut value) => {
-                                    value.note = Some(
-                                        "Claude 상태줄에서 받은 한도 · OAuth 조회 실패".into(),
-                                    );
-                                    Ok(isolate(snapshot(value)))
-                                }
-                                None => Err(err),
-                            }
+                            statusline_sample(&home, &before, &*clock, &binding, mode)?
+                                .map(|value| assign_history(value, generation)).ok_or(err)
                         }
                     }
                 })();
