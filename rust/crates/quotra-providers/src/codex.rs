@@ -73,6 +73,7 @@ impl CodexUsage {
         ProviderSnapshot { primary: if session_only {window(self.session_used,self.session_resets_in)} else {window(self.weekly_used,self.weekly_resets_in)}, secondary: if session_only {None} else {window(self.session_used,self.session_resets_in)}, plan:Some(label.into()),note:Some(if self.limit_reached == Some(true) {"한도 도달".into()} else {detail.into()}),history_key:Some(if session_only {"codex-session"} else {"codex"}.into()),primary_label:Some(if session_only {"세션"} else {"주간"}.into()),secondary_label:Some("세션".into()),captured_at:None }
     }
 }
+#[derive(PartialEq, Eq)]
 pub struct Credential { token: String, account_id: String, pub auth_mode: String }
 impl Credential {
     pub fn from_json(text: &str) -> Result<Option<Self>, ProviderError> {
@@ -125,6 +126,11 @@ pub fn parse_raw(text: &str, endpoint: &str, now: DateTime<Utc>) -> FetchResult 
 pub fn fetch_http<T: Transport>(http: &T, host: &str, path: &Path, now: DateTime<Utc>) -> FetchResult {
     if http::validate_base(host,DEFAULT_HOST).is_err() { return FetchResult::fail(FetchStatus::NoCredential,"Codex 진단 URL은 루프백만 허용합니다."); }
     let c = match Credential::read(path) {Ok(Some(c))=>c,Ok(None)=>return FetchResult::fail(FetchStatus::NoCredential,"Codex ChatGPT 플랜 토큰을 찾지 못했습니다."),Err(e)=>return FetchResult::fail(FetchStatus::NoCredential,e.0)};
+    fetch_http_with_credential(http, host, &c, now)
+}
+
+pub fn fetch_http_with_credential<T: Transport + ?Sized>(http: &T, host: &str, c: &Credential, now: DateTime<Utc>) -> FetchResult {
+    if http::validate_base(host,DEFAULT_HOST).is_err() { return FetchResult::fail(FetchStatus::NoCredential,"Invalid Codex host"); }
     let mut auth = None; let mut network = None; let mut last = String::from("알려진 경로에서 응답을 받지 못했습니다.");
     for p in CANDIDATE_PATHS { let url=format!("{}{p}",host.trim_end_matches('/')); let response=http.get(Request {url:&url,bearer:&c.token,user_agent:Some("codex_cli_rs/0.44.0 (Windows 10; x86_64)"),originator:Some("codex_cli_rs"),account_id:Some(&c.account_id),timeout:Duration::from_secs(10)});
         let r=match response {Ok(r)=>r,Err(_)=>{network.get_or_insert_with(|| {let mut x=FetchResult::fail(FetchStatus::NetworkError,format!("{p} → 네트워크 오류"));x.endpoint=url.clone();x});continue}};

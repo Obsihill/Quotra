@@ -367,18 +367,72 @@ fn provider_view(state: &ProviderState, history: &UsageHistory, now: DateTime<Ut
 }
 
 fn live_rate(state: &ProviderState, history: &UsageHistory, now: DateTime<Utc>) -> Option<f64> {
-    let key = state.history_key();
-    let (window, used, reset) = if let Some(value) = state.secondary.as_ref().filter(|u| u.used.is_finite()) {
-        (quotra_core::UsageWindow::Secondary, value.used, value.resets_at)
-    } else if let Some(value) = state.primary.as_ref().filter(|u| u.used.is_finite()) {
-        (quotra_core::UsageWindow::Primary, value.used, value.resets_at)
-    } else {
-        return None;
-    };
-    let points = history.points(key, window);
+    let key = live_series(state)?;
+    let (window, usage) = live_window(state)?;
+    let used = usage.used;
+    let reset = usage.resets_at;
+    let points = history.points(&key, window);
     if points.len() < 2 { return None; }
     let result = quotra_core::compute(&points, used, now.fixed_offset(), reset.map(|v| v.fixed_offset()), None);
     (result.rate_per_hour > 0.0).then_some(result.rate_per_hour * 100.0)
+}
+
+fn live_window(state: &ProviderState) -> Option<(quotra_core::UsageWindow, &quotra_providers::WindowUsage)> {
+    use quotra_core::UsageWindow;
+    state.secondary.as_ref().filter(|u| u.used.is_finite()).map(|u| (UsageWindow::Secondary, u))
+        .or_else(|| state.primary.as_ref().filter(|u| u.used.is_finite()).map(|u| (UsageWindow::Primary, u)))
+}
+
+fn live_series(state: &ProviderState) -> Option<String> {
+    if !state.linked || state.error.is_some() { return None; }
+    let prefix = match state.catalog.id.as_str() {
+        "opencode-go" => "opencode-local-",
+        "codex" => "codex-local-",
+        _ => return None,
+    };
+    let generation = state.history_key.as_deref()?.strip_prefix(prefix)?.parse::<u64>().ok()?;
+    let (window, usage) = live_window(state)?;
+    let reset = usage.resets_at?;
+    let label = if window == quotra_core::UsageWindow::Primary { &state.primary_label } else { &state.secondary_label };
+    Some(format!("{prefix}{generation}:{}:{label}:{}", window.as_str(), reset.timestamp()))
+}
+
+#[cfg(test)]
+#[test]
+fn live_forecast_uses_only_samples_for_the_current_credential_and_reset() {
+    use chrono::Duration;
+    use quotra_core::UsageWindow;
+
+    let now = Utc::now();
+    let mut state = ProviderState::new(CatalogEntry {
+        id: "opencode-go".into(), ..CatalogEntry::default()
+    }, true);
+    state.history_key = Some("opencode-local-1".into());
+    state.primary = Some(quotra_providers::WindowUsage {
+        used: 0.5, resets_at: Some(now + Duration::hours(8)),
+    });
+    let history = UsageHistory::new();
+    let series = live_series(&state).unwrap();
+    for (minutes, used) in [(30, 0.35), (15, 0.425), (0, 0.5)] {
+        history.record(&series, UsageWindow::Primary, used, (now - Duration::minutes(minutes)).fixed_offset());
+    }
+    assert_eq!(eta_text(&provider_view(&state, &history, now, false), now), "1h 40m");
+    state.primary.as_mut().unwrap().resets_at = Some(now + Duration::hours(9));
+    assert!(live_rate(&state, &history, now).is_none());
+    state.primary.as_mut().unwrap().resets_at = Some(now + Duration::hours(8));
+    state.history_key = Some("opencode-local-2".into());
+    assert!(live_rate(&state, &history, now).is_none());
+
+    state.catalog.id = "codex".into();
+    state.history_key = Some("codex-local-1".into());
+    state.secondary = state.primary.clone();
+    let series = live_series(&state).unwrap();
+    for (minutes, used) in [(30, 0.35), (15, 0.425), (0, 0.5)] {
+        history.record(&series, UsageWindow::Secondary, used, (now - Duration::minutes(minutes)).fixed_offset());
+    }
+    assert_eq!(eta_text(&provider_view(&state, &history, now, false), now), "1h 40m");
+    state.secondary = None;
+    assert!(live_rate(&state, &history, now).is_none());
 }
 
 struct DockApp {
@@ -392,6 +446,7 @@ struct DockApp {
     coordinator: Option<Coordinator>,
     clock: Option<Arc<crate::sources::SyntheticClock>>,
     history: Arc<UsageHistory>,
+    live_histories: std::collections::HashMap<String, (String, UsageHistory)>,
     stop: Arc<AtomicBool>,
     runtime_closer: Option<naui::ChannelCloser>,
     runtime_worker: Option<JoinHandle<()>>,
@@ -524,9 +579,25 @@ impl DockApp {
         let Some(coordinator) = &self.coordinator else { return; };
         let snapshot = coordinator.state();
         let now = self.clock.as_ref().map(|c| c.now()).unwrap_or_else(Utc::now);
+        let demo = self.state.borrow().demo;
+        if !demo {
+            self.live_histories.retain(|id, _| snapshot.providers.iter().any(|p| p.catalog.id == *id && live_series(p).is_some()));
+            for provider in &snapshot.providers {
+                let Some(series) = live_series(provider) else { continue };
+                let Some((window, usage)) = live_window(provider) else { continue };
+                let Some(at) = provider.updated_at else { continue };
+                let entry = self.live_histories.entry(provider.catalog.id.clone())
+                    .or_insert_with(|| (series.clone(), UsageHistory::new()));
+                if entry.0 != series { *entry = (series.clone(), UsageHistory::new()); }
+                entry.1.record(&series, window, usage.used, at.fixed_offset());
+            }
+        }
         let providers: Vec<_> = snapshot.providers.iter()
             .filter(|p| has_visible_quota(p))
-            .map(|p| provider_view(p, &self.history, now, self.state.borrow().demo))
+            .map(|p| {
+                let history = self.live_histories.get(&p.catalog.id).map_or(&*self.history, |entry| &entry.1);
+                provider_view(p, history, now, demo)
+            })
             .collect();
         let changed = {
             let mut state = self.state.borrow_mut();
@@ -824,7 +895,7 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
     let app = Rc::new(RefCell::new(DockApp {
         ui: ui.clone(), state: state.clone(), bar, tip,
         bar_canvas: bar_canvas.clone(), tip_canvas: tip_canvas.clone(), layout: layout.clone(),
-        coordinator: None, clock: None, history: Arc::new(UsageHistory::new()), stop: Arc::new(AtomicBool::new(false)),
+        coordinator: None, clock: None, history: Arc::new(UsageHistory::new()), live_histories: Default::default(), stop: Arc::new(AtomicBool::new(false)),
         runtime_closer: None, runtime_worker: None, demo_timer: None, watch_timer: None, shell: None,
         shell_closer: None, shell_worker: None, edge: None, edge_worker: None, persistence,
         stopped: false, bar_visible: false, tip_visible: false,

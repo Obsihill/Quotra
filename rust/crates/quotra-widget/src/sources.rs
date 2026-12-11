@@ -132,7 +132,22 @@ pub fn coordinator(catalog: Vec<CatalogEntry>, live: bool, smoke: bool, rust_cre
                 credential_mode = Some(mode);
             } else {
                 let store: SharedStore = Arc::new(WindowsVault);
-                add_sources(&catalog, &mut sources, ProviderSource::codex(http.clone(), CodexAuth::Discover), ProviderSource::command_code(http.clone(), store.clone()), ProviderSource::opencode_go(http, store), false);
+                if enabled(&catalog, "codex") {
+                    sources.push(("codex".into(), Arc::new(CodexForecastSource {
+                        http: http.clone(),
+                        fallback: ProviderSource::codex(http.clone(), CodexAuth::Discover),
+                        binding: std::sync::Mutex::new((None, 0)),
+                    })));
+                }
+                if enabled(&catalog, "commandcode") {
+                    let source = ProviderSource::command_code(http.clone(), store.clone());
+                    sources.push(("commandcode".into(), wrap_source("commandcode", Arc::new(source))));
+                }
+                if enabled(&catalog, "opencode-go") {
+                    sources.push(("opencode-go".into(), Arc::new(OpenCodeForecastSource {
+                        http, store, binding: std::sync::Mutex::new((None, 0)),
+                    })));
+                }
             }
             if enabled(&catalog, "claude") {
                 let claude: Arc<dyn UsageSource> = match ClaudeSource::system() {
@@ -145,6 +160,76 @@ pub fn coordinator(catalog: Vec<CatalogEntry>, live: bool, smoke: bool, rust_cre
     }
     let c = build_coordinator(catalog, sources, history.clone(), clock, smoke)?;
     Ok((c, fake_clock, history, credential_mode))
+}
+
+struct CodexForecastSource {
+    http: SharedTransport,
+    fallback: ProviderSource,
+    binding: std::sync::Mutex<(Option<codex::Credential>, u64)>,
+}
+
+impl UsageSource for CodexForecastSource {
+    fn fetch(&self, cancel: &CancellationToken) -> Result<quotra_providers::ProviderSnapshot, FetchError> {
+        let mut binding = self.binding.lock().unwrap();
+        let path = codex::auth_path().ok();
+        let read = || path.as_ref().and_then(|path| codex::Credential::read(path).ok().flatten());
+        if let Some(credential) = read() {
+            if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+            let now = Utc::now();
+            let result = codex::fetch_http_with_credential(self.http.as_ref(), codex::DEFAULT_HOST, &credential, now);
+            if read().as_ref() != Some(&credential) {
+                binding.0 = None;
+                return Err(FetchError::NotConnected("Codex credential changed".into()));
+            }
+            if let Some(usage) = result.usage {
+                if binding.0.as_ref() != Some(&credential) {
+                    binding.1 = binding.1.checked_add(1)
+                        .ok_or_else(|| FetchError::Failed("Codex history generation exhausted".into()))?;
+                    binding.0 = Some(credential);
+                }
+                let mut snapshot = usage.snapshot(now, "Codex usage retrieved");
+                snapshot.history_key = Some(format!("codex-local-{}", binding.1));
+                return Ok(snapshot);
+            }
+        }
+        binding.0 = None;
+        if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+        let mut snapshot = self.fallback.fetch(cancel)?;
+        snapshot.history_key = None;
+        Ok(snapshot)
+    }
+}
+
+struct OpenCodeForecastSource {
+    http: SharedTransport,
+    store: SharedStore,
+    binding: std::sync::Mutex<(Option<zeroize::Zeroizing<String>>, u64)>,
+}
+
+impl UsageSource for OpenCodeForecastSource {
+    fn fetch(&self, cancel: &CancellationToken) -> Result<quotra_providers::ProviderSnapshot, FetchError> {
+        let mut binding = self.binding.lock().unwrap();
+        let read = || self.store.load(quotra_providers::auth::OPENCODE_RESOURCE)
+            .ok().flatten().map(zeroize::Zeroizing::new).filter(|key| !key.trim().is_empty());
+        let Some(key) = read() else {
+            binding.0 = None;
+            return Err(FetchError::NotConnected("OpenCode Go credential unavailable".into()));
+        };
+        if binding.0.as_deref() != Some(&*key) {
+            binding.1 = binding.1.checked_add(1)
+                .ok_or_else(|| FetchError::Failed("OpenCode Go history generation exhausted".into()))?;
+            binding.0 = Some(key.clone());
+        }
+        if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+        let result = quotra_providers::opencode::fetch_with_key(self.http.as_ref(), &key);
+        if read().as_deref() != Some(&*key) {
+            binding.0 = None;
+            return Err(FetchError::NotConnected("OpenCode Go credential changed".into()));
+        }
+        let mut snapshot = result.map_err(|e| FetchError::Failed(e.0))?;
+        snapshot.history_key = Some(format!("opencode-local-{}", binding.1));
+        Ok(snapshot)
+    }
 }
 
 pub(crate) fn build_coordinator(catalog: Vec<CatalogEntry>, sources: Vec<(String, Arc<dyn UsageSource>)>, history: Arc<UsageHistory>, clock: Arc<dyn Clock>, smoke: bool) -> Result<Coordinator, String> {

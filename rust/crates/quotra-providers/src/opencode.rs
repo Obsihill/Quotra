@@ -25,7 +25,7 @@ pub fn parse_usage(json:&str)->Result<ProviderSnapshot,ProviderError>{
     let remaining=(1.0-monthly.used)*100.0;let percent=format!("{remaining:.1}");
     Ok(ProviderSnapshot{note:Some(format!("월간 잔여 {}%",percent.strip_suffix(".0").unwrap_or(&percent))),primary:Some(monthly),plan:Some("OpenCode Go".into()),history_key:Some("opencode-go-monthly".into()),..Default::default()})
 }
-pub fn fetch_with_key<T:Transport>(http:&T,key:&str)->Result<ProviderSnapshot,ProviderError>{
+pub fn fetch_with_key<T:Transport + ?Sized>(http:&T,key:&str)->Result<ProviderSnapshot,ProviderError>{
     let r=http.get(Request{url:USAGE_URL,bearer:key.trim(),user_agent:None,originator:None,account_id:None,timeout:Duration::from_secs(8)}).map_err(|_|ProviderError("OpenCode Go 네트워크 조회 실패".into()))?;
     match r.status{200..=299=>parse_usage(&r.body),401|403=>Err(ProviderError("API 키가 유효하지 않거나 사용량 조회 권한이 없습니다.".into())),s=>Err(ProviderError(format!("OpenCode Go 조회 실패 (HTTP {s}). 잠시 후 다시 시도하세요.")))}
 }
