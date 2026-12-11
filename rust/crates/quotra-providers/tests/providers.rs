@@ -18,7 +18,23 @@ const KEY:&str="fake-commandcode-key";
 #[test] fn codex_rpc_low_percent_session_only_and_errors(){let u=codex::parse(r#"{"planType":"plus","primary":{"usedPercent":1,"windowDurationMins":300},"secondary":{"usedPercent":0.5,"windowDurationMins":10080}}"#,now()).unwrap();assert_eq!(u.session_used,Some(0.01));assert_eq!(u.weekly_used,Some(0.005));let session=codex::parse(r#"{"used_percent":20,"window_seconds":18000}"#,now()).unwrap().snapshot(now(),"ok");assert_eq!(session.history_key.as_deref(),Some("codex-session"));assert_eq!(session.primary.unwrap().used,0.2);assert!(session.secondary.is_none());for input in ["not json",r#"{"used_percent":42}"#,r#"{"used":-1,"window_minutes":4}"#]{assert!(codex::parse(input,now()).is_err())}}
 #[test] fn codex_bucket_never_uses_other_product(){let v=json!({"rateLimitsByLimitId":{"other":{"used":1}},"rateLimits":{"limitId":"codex"}});assert!(codex::select_bucket(&v).is_err());let v=json!({"rateLimitsByLimitId":{"codex":{"usedPercent":2}},"rateLimits":{"limitId":"other"}});assert_eq!(codex::select_bucket(&v).unwrap()["usedPercent"],2);assert!(codex::select_bucket(&json!({"rateLimits":{"limitId":"other"}})).is_err());assert!(codex::select_bucket(&json!({"rateLimitsByLimitId":{},"rateLimits":{}})).is_ok());}
 #[test] fn codex_credentials_safe_parse(){assert!(codex::Credential::from_json(r#"{"OPENAI_API_KEY":"secret"}"#).unwrap().is_none());assert!(codex::Credential::from_json("broken secret").err().unwrap().to_string().find("secret").is_none());assert!(codex::Credential::from_json(r#"{"tokens":{"access_token":"synthetic","account_id":"test"}}"#).unwrap().is_some());}
-#[test] fn codex_http_fallback_and_precedence(){let dir=std::env::temp_dir().join("quotra-providers-synthetic"); std::fs::create_dir_all(&dir).unwrap(); let file=dir.join(format!("quotra-synthetic-{}.json",std::process::id()));std::fs::write(&file,r#"{"tokens":{"access_token":"fake-token","account_id":"fake-account"}}"#).unwrap();let mock=Mock::new(vec![(403,"fake-token"),(200,r#"{"used_percent":10,"window_minutes":10080}"#)]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert!(r.ok());assert_eq!(mock.requests.borrow().len(),2);assert_eq!(mock.requests.borrow()[1].4.as_deref(),Some("fake-account"));let mock=Mock::new(vec![(429,"fake-token"),(401,"fake-token")]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert_eq!(r.status,codex::FetchStatus::RateLimited);assert!(!r.detail.contains("fake-token"));let mock=Mock::new(vec![(200,"fake-token"),(200,"{}")]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert_eq!(r.status,codex::FetchStatus::SchemaChanged);assert_eq!(mock.requests.borrow().len(),1);std::fs::remove_file(file).unwrap();}
+#[test] fn codex_http_fallback_and_precedence(){let dir=std::env::temp_dir().join("quotra-providers-synthetic"); std::fs::create_dir_all(&dir).unwrap(); let file=dir.join(format!("quotra-synthetic-{}.json",std::process::id()));std::fs::write(&file,r#"{"tokens":{"access_token":"fake-token","account_id":"fake-account"}}"#).unwrap();let mock=Mock::new(vec![(403,"fake-token"),(200,r#"{"used_percent":10,"window_minutes":10080}"#)]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert!(r.ok());assert_eq!(mock.requests.borrow().len(),2);assert_eq!(mock.requests.borrow()[1].4.as_deref(),Some("fake-account"));let mock=Mock::new(vec![(429,"fake-token"),(401,"fake-token")]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert_eq!(r.status,codex::FetchStatus::RateLimited);assert!(!r.detail.contains("fake-token"));let mock=Mock::new(vec![(200,"fake-token"),(200,"{}")]);let r=codex::fetch_http(&mock,codex::DEFAULT_HOST,&file,now());assert_eq!(r.status,codex::FetchStatus::SchemaChanged);assert_eq!(mock.requests.borrow().len(),2);std::fs::remove_file(file).unwrap();}
+
+#[test]
+fn codex_http_skips_successful_responses_without_usage() {
+    let credential = codex::Credential::from_json(r#"{"tokens":{"access_token":"synthetic"}}"#)
+        .unwrap().unwrap();
+    let valid = r#"{"rate_limit":{"primary_window":{"used_percent":52,"limit_window_seconds":604800}}}"#;
+    for body in ["<!doctype html><html></html>", "{}", ""] {
+        let mock = Mock::new(vec![(200, body), (200, valid)]);
+        let result = codex::fetch_http_with_credential(&mock, codex::DEFAULT_HOST, &credential, now());
+        assert_eq!(result.status, codex::FetchStatus::Ok);
+        assert_eq!(result.usage.unwrap().weekly_used, Some(0.52));
+        assert_eq!(result.raw_json.as_deref(), Some(valid));
+        assert_eq!(result.endpoint, "https://chatgpt.com/backend-api/wham/usage");
+        assert_eq!(mock.requests.borrow().len(), 2);
+    }
+}
 #[test] fn codex_http_duplicate_windows_keep_first_tie(){
     let dir=std::env::temp_dir().join(format!("quotra-order-http-{}",std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

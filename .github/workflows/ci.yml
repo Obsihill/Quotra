@@ -25,6 +25,8 @@ jobs:
           New-Item -ItemType Directory -Path $scratch -Force | Out-Null
           $env:TMPDIR = $scratch
           $env:QUOTRA_TEST_SCRATCH_ROOT = $scratch
+          cargo test --locked --features fixture --manifest-path rust/crates/quotra-providers/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Provider tests failed.' }
           cargo test --locked --manifest-path rust/crates/quotra-widget/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Rust widget tests failed.' }
           cargo test --locked --manifest-path rust/crates/quotra-claude-source/Cargo.toml

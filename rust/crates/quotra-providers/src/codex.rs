@@ -131,12 +131,33 @@ pub fn fetch_http<T: Transport>(http: &T, host: &str, path: &Path, now: DateTime
 
 pub fn fetch_http_with_credential<T: Transport + ?Sized>(http: &T, host: &str, c: &Credential, now: DateTime<Utc>) -> FetchResult {
     if http::validate_base(host,DEFAULT_HOST).is_err() { return FetchResult::fail(FetchStatus::NoCredential,"Invalid Codex host"); }
-    let mut auth = None; let mut network = None; let mut last = String::from("알려진 경로에서 응답을 받지 못했습니다.");
+    let mut auth = None; let mut network = None; let mut schema = None;
+    let mut last = String::from("알려진 경로에서 응답을 받지 못했습니다.");
     for p in CANDIDATE_PATHS { let url=format!("{}{p}",host.trim_end_matches('/')); let response=http.get(Request {url:&url,bearer:&c.token,user_agent:Some("codex_cli_rs/0.44.0 (Windows 10; x86_64)"),originator:Some("codex_cli_rs"),account_id:Some(&c.account_id),timeout:Duration::from_secs(10)});
         let r=match response {Ok(r)=>r,Err(_)=>{network.get_or_insert_with(|| {let mut x=FetchResult::fail(FetchStatus::NetworkError,format!("{p} → 네트워크 오류"));x.endpoint=url.clone();x});continue}};
-        match r.status {401|403|429=>{auth.get_or_insert_with(|| {let mut x=FetchResult::fail(if r.status==429 {FetchStatus::RateLimited} else {FetchStatus::Expired},format!("{p} → {}",r.status));x.endpoint=url.clone();x});},200..=299=> {let mut x=parse_raw(&r.body,&url,now);x.detail=if x.ok() {format!("{p} → 200")} else {format!("{p} → 200 이지만 해석하지 못했습니다: {}",x.detail)};return x},code=>last=format!("{p} → {code}")}
+        match r.status {
+            401 | 403 | 429 => {
+                auth.get_or_insert_with(|| {
+                    let status = if r.status == 429 { FetchStatus::RateLimited } else { FetchStatus::Expired };
+                    let mut result = FetchResult::fail(status, format!("{p} → {}", r.status));
+                    result.endpoint = url;
+                    result
+                });
+            }
+            200..=299 => {
+                // A route can return the web app's HTML with HTTP 200 instead of quota data.
+                let mut result = parse_raw(&r.body, &url, now);
+                if result.ok() {
+                    result.detail = format!("{p} → {}", r.status);
+                    return result;
+                }
+                result.detail = format!("{p} → {} 이지만 해석하지 못했습니다: {}", r.status, result.detail);
+                schema = Some(result);
+            }
+            code => last = format!("{p} → {code}"),
+        }
     }
-    auth.or(network).unwrap_or_else(||FetchResult::fail(FetchStatus::SchemaChanged,last))
+    auth.or(network).or(schema).unwrap_or_else(||FetchResult::fail(FetchStatus::SchemaChanged,last))
 }
 /// Choose Codex quota only, never a different product bucket.
 pub fn select_bucket(result: &Value) -> Result<&Value, ProviderError> {
