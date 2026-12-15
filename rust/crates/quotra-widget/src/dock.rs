@@ -32,7 +32,7 @@ fn error(context: &'static str, detail: impl std::fmt::Display) -> naui::Error {
 
 const BAR_H: f64 = 54.0;
 const TIP_W: f64 = 254.0;
-const TIP_H: f64 = 218.0;
+const TIP_H: f64 = 184.0;
 const GAP: f64 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +299,11 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     p.set_text_align(Align::Start);
     p.text(&provider.name, Point::new(12.0, 10.0), 13.0, fg);
     p.set_text_align(Align::End);
-    p.text(status, Point::new(TIP_W-12.0, 12.0), 11.0, color);
+    let status = if state.demo { format!("예시 · {status}") }
+        else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { format!("초기화 우선 · {status}") }
+        else if provider.statusline { format!("상태줄 · {status}") }
+        else { status.to_owned() };
+    p.text(&status, Point::new(TIP_W-12.0, 12.0), 11.0, color);
     p.set_text_align(Align::Start);
     let session_label = if provider.id == "claude" { "5시간 잔여량" } else { "세션 잔여량" };
     p.text(session_label, Point::new(12.0, 37.0), 11.0, muted);
@@ -331,11 +335,7 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
         p.text(value, Point::new(TIP_W-12.0,y), 11.0, fg);
     }
     p.set_text_align(Align::Start);
-    let note = if state.demo { "예시 데이터 · 현재 사용 패턴 기준" }
-        else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { "쿼터 초기화가 소진보다 먼저 예정됨" }
-        else if provider.statusline { "Claude Code 상태줄에서 받은 한도" }
-        else { "실시간 데이터 · 현재 사용 패턴 기준" };
-    p.text(note, Point::new(12.0, 192.0), 10.0, muted);
+
 }
 fn format_rate(rate: f64) -> String {
     if (rate.fract()).abs() < 0.05 { format!("{:.0}%p/h", rate) } else { format!("{:.1}%p/h", rate) }
@@ -976,6 +976,18 @@ fn set_accessible_name(canvas: &Canvas, name: &str) {
 
 fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() }
 
+fn startup_registration() -> quotra_app_services::startup::StartupRegistration<quotra_app_services::startup::WindowsRustStartupRegistry> {
+    use quotra_app_services::startup::{StartupRegistration, WindowsRustStartupRegistry};
+    StartupRegistration::new(WindowsRustStartupRegistry)
+}
+
+fn toggle_startup() -> std::io::Result<bool> {
+    let registration = startup_registration();
+    let enabled = registration.command()?.is_none();
+    registration.set_rust_enabled(enabled, Some(&std::env::current_exe()?))?;
+    Ok(registration.command()?.is_some())
+}
+
 fn show_menu(app: &Rc<RefCell<DockApp>>) {
     let (hwnd, pinned) = {
         let a = app.borrow();
@@ -1199,9 +1211,22 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
         shell_options.register_hotkey = true;
         match SystemMessageSink::start(shell_options) {
             Ok((sink, rx)) => {
+                sink.set_startup_reader(|| startup_registration().command().ok().map(|v| v.is_some()));
                 let weak_shell = Rc::downgrade(&app);
                 let sender = ui.tasks().channel(move |event: ShellEvent| {
                     let Some(app) = weak_shell.upgrade() else { return; };
+                    if matches!(event, ShellEvent::TrayCommandRequested(TrayCommand::ToggleRunAtStartup)) {
+                        match toggle_startup() {
+                            Ok(enabled) => {
+                                if let Some(shell) = &app.borrow().shell { shell.set_run_at_startup_enabled(enabled); }
+                            }
+                            Err(_) => unsafe {
+                                use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+                                MessageBoxW(std::ptr::null_mut(), wide("Windows 로그인 시 실행 설정을 변경하지 못했습니다.").as_ptr(), wide("Quotra").as_ptr(), MB_ICONERROR);
+                            },
+                        }
+                        return;
+                    }
                     let mut a = app.borrow_mut();
                     match event {
                         ShellEvent::ToggleRequested => a.toggle_bar(),

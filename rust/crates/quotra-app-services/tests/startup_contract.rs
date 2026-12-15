@@ -122,7 +122,7 @@ fn fake_registry_preserves_original_and_rust_launch_is_app_only() {
         assert_eq!(original_command, expected_command(&exe, ""));
         rust.set_rust_enabled(true, Some(&exe)).unwrap();
         let rust_command = rust.command().unwrap().unwrap();
-        assert_eq!(rust_command, expected_command(&exe, " --app"));
+        assert_eq!(rust_command, expected_command(&exe, " --app --live --desktop-shell"));
         assert_eq!(original.command().unwrap(), Some(original_command.clone()));
 
         #[cfg(windows)]
@@ -130,7 +130,7 @@ fn fake_registry_preserves_original_and_rust_launch_is_app_only() {
             assert_eq!(windows_arguments(&original_command), vec![exe.as_os_str()]);
             assert_eq!(
                 windows_arguments(&rust_command),
-                vec![exe.as_os_str(), OsStr::new("--app")]
+                vec![exe.as_os_str(), OsStr::new("--app"), OsStr::new("--live"), OsStr::new("--desktop-shell")]
             );
         }
     }

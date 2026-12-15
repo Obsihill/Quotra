@@ -91,6 +91,7 @@ struct State {
     alive: Cell<bool>,
     sender: mpsc::Sender<ShellEvent>,
     startup: Cell<bool>,
+    startup_reader: Cell<Option<fn() -> Option<bool>>>,
     hotkey: RefCell<RegistrationStatus>,
     tray: RefCell<RegistrationStatus>,
     tray_added: Cell<bool>,
@@ -214,6 +215,7 @@ impl SystemMessageSink {
             alive: Cell::new(true),
             sender,
             startup: Cell::new(options.run_at_startup),
+            startup_reader: Cell::new(None),
             hotkey: RefCell::new(RegistrationStatus::Disabled),
             tray: RefCell::new(RegistrationStatus::Disabled),
             tray_added: Cell::new(false),
@@ -270,6 +272,10 @@ impl SystemMessageSink {
     pub fn tray_status(&self) -> RegistrationStatus {
         self.state.tray.borrow().clone()
     }
+    pub fn set_startup_reader(&self, read: fn() -> Option<bool>) {
+        self.state.startup_reader.set(Some(read));
+    }
+
     pub fn set_run_at_startup_enabled(&self, enabled: bool) {
         self.state.startup.set(enabled);
     }
@@ -426,11 +432,6 @@ fn build_menu(startup: bool) -> Option<Menu> {
             TrayCommand::ToggleRunAtStartup as usize,
             Some("Windows 로그인 시 실행"),
         ),
-        (
-            MF_STRING,
-            TrayCommand::ProviderSettings as usize,
-            Some("프로바이더 설정…"),
-        ),
         (MF_SEPARATOR, 0, None),
         (MF_STRING, TrayCommand::Exit as usize, Some("종료")),
     ];
@@ -454,6 +455,9 @@ fn build_menu(startup: bool) -> Option<Menu> {
 mod tests;
 
 fn show_tray_menu(state: &State, hwnd: HWND) {
+    if let Some(enabled) = state.startup_reader.get().and_then(|read| read()) {
+        state.startup.set(enabled);
+    }
     let Some(menu) = build_menu(state.startup.get()) else {
         return;
     };

@@ -344,7 +344,7 @@ fn startup_action<R: quotra_app_services::startup::StartupRegistry>(registry: &q
         let exe = std::env::current_exe().unwrap().parent().unwrap().join("Quotra Rust.exe");
         assert_eq!(startup_action(&registry, StartupCommand::Status, &exe).unwrap(), "disabled");
         assert!(startup_action(&registry, StartupCommand::Enable, &exe).unwrap().starts_with("enabled"));
-        let expected = format!("\"{}\" --app", exe.display());
+        let expected = format!("\"{}\" --app --live --desktop-shell", exe.display());
         assert_eq!(values.borrow().get(RUST_VALUE_NAME), Some(&OsString::from(expected)));
         assert_eq!(values.borrow().get(VALUE_NAME), Some(&OsString::from("original command")));
         registry.registry().fail.set(true);

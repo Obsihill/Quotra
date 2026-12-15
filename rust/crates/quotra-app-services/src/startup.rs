@@ -30,11 +30,9 @@ impl<R: StartupRegistry> StartupRegistration<R> {
     pub fn set_enabled(&self, enabled: bool, executable: Option<&Path>) -> io::Result<()> {
         self.set_command(enabled, executable, "")
     }
-    /// Use with a Rust-specific registry value only. Enabling stores `--app`
-    /// alone; it does not opt in to live access, Rust credentials, or the shell.
-    /// Selecting a matching registry backend remains the caller's responsibility.
+    /// Start the normal live widget and tray at sign-in using the Rust registration.
     pub fn set_rust_enabled(&self, enabled: bool, executable: Option<&Path>) -> io::Result<()> {
-        self.set_command(enabled, executable, " --app")
+        self.set_command(enabled, executable, " --app --live --desktop-shell")
     }
     fn set_command(&self, enabled: bool, executable: Option<&Path>, args: &str) -> io::Result<()> {
         if !enabled {
