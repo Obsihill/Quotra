@@ -1,0 +1,11 @@
+[package]
+name = "quotra-linux"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+gtk = { package = "gtk4", version = "=0.9.7" }
+quotra-linux-backend = { path = "../quotra-linux-backend" }
