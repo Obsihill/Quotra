@@ -11,6 +11,10 @@
 
 *위젯 화면과 GIF는 Quotra 0.1.7의 예시 데이터로 촬영했습니다.*
 
+## Linux (실험 버전)
+
+Linux GTK 위젯은 아직 개발 중입니다. Ubuntu 24.04 x86-64에서 합성 데모로 시험했으며, 실제 계정 연동과 Wayland는 검증되지 않았습니다. [Linux 빌드·실행 안내](rust/crates/quotra-linux/README.md)를 참고하세요. `--demo` 없이 실행하면 로컬 인증정보를 읽고 제공자에 접속할 수 있습니다.
+
 ## 빠른 시작
 
 1. [GitHub Releases](https://github.com/Obsihill/Quotra/releases)에서 `Quotra-Rust-Setup-버전-win-x64.exe`를 받아 실행합니다.

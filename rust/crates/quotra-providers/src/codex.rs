@@ -84,28 +84,35 @@ impl Credential {
     }
     pub fn read(path: &Path) -> Result<Option<Self>, ProviderError> { match std::fs::read_to_string(path) { Ok(s) => Self::from_json(&s), Err(e) if e.kind()==std::io::ErrorKind::NotFound => Ok(None), Err(_) => Err(ProviderError("로그인 파일을 읽을 수 없습니다.".into())) } }
 }
+#[cfg(any(windows, test))]
+fn decode_registered_home(value: &[u16]) -> Result<String, ProviderError> {
+    String::from_utf16(value).map_err(|_| ProviderError("CODEX_HOME is not valid Unicode".into()))
+}
 /// Read the current user's and machine's persisted CODEX_HOME only if the process
 /// environment has no value, matching the Windows C# fallback order.
 #[cfg(windows)]
-fn registered_home() -> Option<String> {
+fn registered_home() -> Result<Option<String>, ProviderError> {
     use windows::{core::HSTRING, Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_SZ, RRF_RT_REG_EXPAND_SZ}};
     let flags=RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
     for (key,subkey) in [(HKEY_CURRENT_USER,"Environment"),(HKEY_LOCAL_MACHINE,"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")] {
         let sub=HSTRING::from(subkey); let name=HSTRING::from("CODEX_HOME"); let mut bytes=0u32;
         // Registry size is capped before allocation; no credential files are read.
         let status=unsafe {RegGetValueW(key,&sub,&name,flags,None,None,Some(&mut bytes))};
-        if status.0!=0 || bytes==0 || bytes>65536 || bytes%2!=0 {continue;}
+        if status.0!=0 || bytes==0 || bytes>65536 {continue;}
+        if bytes%2!=0 {return Err(ProviderError("CODEX_HOME is not valid Unicode".into()));}
         let mut buffer=vec![0u16;(bytes/2) as usize];
         let status=unsafe {RegGetValueW(key,&sub,&name,flags,None,Some(buffer.as_mut_ptr().cast()),Some(&mut bytes))};
         if status.0!=0 {continue;}
+        if bytes%2!=0 {return Err(ProviderError("CODEX_HOME is not valid Unicode".into()));}
         let end=buffer.iter().position(|c|*c==0).unwrap_or(buffer.len());
-        let value=String::from_utf16_lossy(&buffer[..end]);
-        if !value.trim().is_empty() {return Some(value);}
+        let value=decode_registered_home(&buffer[..end])?;
+        if !value.trim().is_empty() {return Ok(Some(value));}
     }
-    None
+    Ok(None)
 }
 #[cfg(not(windows))]
-fn registered_home() -> Option<String> {None}
+#[allow(clippy::unnecessary_wraps)] // Match the fallible Windows implementation.
+fn registered_home() -> Result<Option<String>, ProviderError> {Ok(None)}
 fn expand_variables(input:&str)->String {
     let mut out=String::new(); let mut rest=input;
     while let Some(start)=rest.find('%') {
@@ -118,7 +125,12 @@ fn expand_variables(input:&str)->String {
 pub fn auth_path() -> Result<PathBuf, ProviderError> {
     let home = std::env::var_os(if cfg!(windows) {"USERPROFILE"} else {"HOME"}).ok_or_else(||ProviderError("프로필 경로를 찾을 수 없습니다.".into()))?;
     let home = PathBuf::from(home);
-    let custom = std::env::var("CODEX_HOME").ok().filter(|x|!x.trim().is_empty()).or_else(registered_home);
+    let custom = match std::env::var("CODEX_HOME") {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        Ok(_) | Err(std::env::VarError::NotPresent) => registered_home()?,
+        // Do not log or reinterpret the configured path, or fall back to another account.
+        Err(std::env::VarError::NotUnicode(_)) => return Err(ProviderError("CODEX_HOME is not valid Unicode".into())),
+    };
     let dir = match custom { None => home.join(".codex"), Some(s) => {let s=expand_variables(s.trim()); let p=if s.starts_with("~/") || s.starts_with("~\\") {home.join(&s[2..])} else {PathBuf::from(s)}; if p.is_absolute() {p} else {home.join(p)}} };
     Ok(dir.join("auth.json"))
 }
@@ -304,6 +316,16 @@ pub fn fetch<T: Transport>(http: &T, host: &str, auth_override: Option<&Path>, n
 mod rpc_frame_tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn registry_home_utf16_rejects_invalid_without_disclosing_it() {
+        let valid: Vec<u16> = "custom-한".encode_utf16().collect();
+        assert_eq!(decode_registered_home(&valid).unwrap(), "custom-한");
+        assert_eq!(decode_registered_home(&[]).unwrap(), "");
+        for invalid in [&[0xd800][..], &[0xdc00][..]] {
+            assert_eq!(decode_registered_home(invalid).unwrap_err().to_string(), "CODEX_HOME is not valid Unicode");
+        }
+    }
 
     #[test]
     fn bucket_selection_obeys_last_property_and_product_guard() {
