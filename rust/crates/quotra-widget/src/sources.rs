@@ -368,6 +368,17 @@ impl UsageSource for SystemClaudeSource {
             return Err(FetchError::NotConnected("Claude Code profile changed".into()));
         }
         if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+        // Only a missing Code login enables Desktop discovery. Never switch
+        // accounts on a rejected credential, a 429 or an unsafe Code file.
+        let credentials = home.join(".credentials.json");
+        if std::fs::symlink_metadata(&credentials).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            *active = None;
+            let result = crate::claude_desktop::fetch(cancel);
+            if !std::fs::symlink_metadata(&credentials).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return Err(FetchError::NotConnected("Claude Code profile changed".into()));
+            }
+            return result;
+        }
         // Discovery runs on the live worker, including after a late login.
         // A custom or unavailable status line never blocks read-only usage.
         let registration = register_claude(&home);

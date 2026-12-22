@@ -1,6 +1,6 @@
 [package]
 name = "quotra-widget"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 publish = false
 
@@ -28,6 +28,12 @@ quotra-statusline = { path = "../quotra-statusline" }
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
+brotli-decompressor = "5"
+crc32fast = "1"
+flate2 = "1"
+ruzstd = "0.8"
+sha2 = "0.10"
+uuid = "1"
 naui-winui3 = "=0.20.1"
 windows = { version = "0.62.2", features = ["Foundation", "UI"] }
 windows-core = "0.62.2"

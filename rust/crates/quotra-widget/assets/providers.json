@@ -41,7 +41,7 @@
     "accent": "#D97757",
     "primaryLabel": "주간",
     "secondaryLabel": "5시간",
-    "note": "Claude Code OAuth 로그인으로 조회",
+    "note": "Claude 데스크톱 사용량 또는 Claude Code 로그인으로 조회",
     "enabled": true
   }
 ]

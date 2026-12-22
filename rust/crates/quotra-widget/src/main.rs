@@ -5,6 +5,7 @@ use quotra_app_core::{CatalogEntry, ProviderState};
 
 #[cfg(windows)] mod native;
 #[cfg(windows)] mod sources;
+#[cfg(windows)] mod claude_desktop;
 #[cfg(windows)] mod persistence;
 #[cfg(windows)] mod popup;
 #[cfg(windows)] mod menu;
@@ -119,7 +120,7 @@ fn card_detail(s: &ProviderState, enabled: bool) -> String {
     }
     if !s.linked {
         return match s.catalog.id.as_str() {
-            "claude" => "Claude Code 로그인 확인",
+            "claude" => "Claude 데스크톱 또는 Claude Code 로그인 확인",
             "codex" => "Codex 로그인 확인",
             _ => "저장된 API 키 연결 필요 · 설정 미지원",
         }.into();

@@ -56,6 +56,31 @@ struct Provider {
     depletion: Depletion,
     statusline: bool,
     last_known: bool,
+    desktop: Option<DesktopReading>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DesktopReading {
+    captured_at: DateTime<Utc>,
+    session_reset: Option<DateTime<Utc>>,
+    weekly_reset: Option<DateTime<Utc>>,
+}
+
+impl DesktopReading {
+    fn rows(self, now: DateTime<Utc>) -> [(&'static str, String); 3] {
+        let countdown = |reset: Option<DateTime<Utc>>| reset.filter(|at| *at > now)
+            .map(|at| format!("{} 후", reset_duration(((at - now).num_seconds() + 59) / 60)))
+            .unwrap_or_else(|| "—".into());
+        let age = match (now - self.captured_at).num_minutes() {
+            0 => "방금".into(),
+            minutes => format!("{minutes}분 전"),
+        };
+        [
+            ("5시간 초기화", countdown(self.session_reset)),
+            ("주간 초기화", countdown(self.weekly_reset)),
+            ("마지막 측정", age),
+        ]
+    }
 }
 impl Provider {
     fn remaining(&self) -> Option<f64> { self.session.or(self.weekly) }
@@ -155,6 +180,10 @@ fn is_claude_statusline(provider: &ProviderState) -> bool {
     provider.catalog.id == "claude" && provider.note == quotra_claude_source::fallback::STATUSLINE_NOTE
 }
 
+fn is_claude_desktop(provider: &ProviderState) -> bool {
+    provider.catalog.id == "claude" && provider.note == crate::claude_desktop::NOTE
+}
+
 fn claude_last_known(provider: &ProviderState) -> bool {
     provider.catalog.id == "claude"
         && (provider.error.is_some() || provider.note == quotra_claude_source::fallback::CACHED_NOTE)
@@ -162,7 +191,11 @@ fn claude_last_known(provider: &ProviderState) -> bool {
 
 fn visible_window<'a>(provider: &ProviderState, usage: Option<&'a quotra_providers::WindowUsage>, now: DateTime<Utc>) -> Option<&'a quotra_providers::WindowUsage> {
     let usage = usage.filter(|window| window.used.is_finite())?;
-    if claude_last_known(provider) {
+    if is_claude_desktop(provider) {
+        let age = now - provider.updated_at?;
+        if age < chrono::Duration::zero() || age > crate::claude_desktop::MAX_AGE
+            || usage.resets_at.is_some_and(|at| at <= now) { return None; }
+    } else if claude_last_known(provider) {
         if now - provider.updated_at? > quotra_claude::statusline::MAX_CACHE_AGE
             || usage.resets_at.is_none_or(|at| at <= now) { return None; }
     } else if is_claude_statusline(provider) {
@@ -309,6 +342,7 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     p.text(&provider.name, Point::new(12.0, 10.0), 13.0, fg);
     p.set_text_align(Align::End);
     let status = if state.demo { format!("예시 · {status}") }
+        else if provider.desktop.is_some() { format!("데스크톱 · {status}") }
         else if provider.last_known { "마지막 측정값".to_owned() }
         else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { format!("초기화 우선 · {status}") }
         else if provider.statusline { format!("상태줄 · {status}") }
@@ -332,11 +366,13 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
         Depletion::Estimate { rate, .. } => format_rate(rate),
         _ => "—".into(),
     };
-    let rows = [
+    let rows = if let Some(reading) = provider.desktop {
+        reading.rows(state.now)
+    } else { [
         ("예상 소진까지", eta_text(provider)),
         ("쿼터 초기화", provider.reset_minutes(state.now).map(|m| format!("{} 후", reset_duration(m))).unwrap_or_else(|| "정보 없음".into())),
         ("현재 소모 속도", rate),
-    ];
+    ] };
     for (i, (label, value)) in rows.iter().enumerate() {
         let y = 115.0 + i as f64 * 21.0;
         p.set_text_align(Align::Start);
@@ -376,7 +412,7 @@ impl ViewState {
 fn initial_providers(entries: &[CatalogEntry]) -> Vec<Provider> {
     entries.iter().filter(|entry| entry.enabled).map(|entry| Provider {
         id: entry.id.clone(), name: entry.name.clone(), session: None, weekly: None,
-        reset_at: None, depletion: Depletion::Unavailable, statusline: false, last_known: false,
+        reset_at: None, depletion: Depletion::Unavailable, statusline: false, last_known: false, desktop: None,
     }).collect()
 }
 
@@ -391,6 +427,11 @@ fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: Date
     } else {
         (secondary.or(primary), primary)
     };
+    let desktop = state.updated_at.filter(|_| is_claude_desktop(state)).map(|captured_at| DesktopReading {
+        captured_at,
+        session_reset: session.and_then(|w| w.resets_at),
+        weekly_reset: weekly.and_then(|w| w.resets_at),
+    });
     let remaining = |window: &quotra_providers::WindowUsage| (1.0 - window.used).clamp(0.0, 1.0);
     let (session, weekly) = (session.map(remaining), weekly.map(remaining));
     let reset_at = secondary.or(primary).and_then(|u| u.resets_at);
@@ -410,7 +451,8 @@ fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: Date
     Provider {
         id: state.catalog.id.clone(), name: state.catalog.name.clone(), session, weekly,
         reset_at, depletion, statusline: is_claude_statusline(state),
-        last_known: claude_last_known(state),
+        last_known: claude_last_known(state) || desktop.is_some_and(|d| now - d.captured_at > quotra_claude::statusline::MAX_SAMPLE_AGE),
+        desktop,
     }
 }
 
@@ -444,7 +486,7 @@ struct WindowHistory {
 
 impl LiveHistory {
     fn observe(&mut self, state: &ProviderState) {
-        if !state.catalog.enabled || !state.linked || state.updated_at.is_none() {
+        if !state.catalog.enabled || !state.linked || state.updated_at.is_none() || is_claude_desktop(state) {
             *self = Self::default();
             return;
         }
@@ -833,7 +875,7 @@ impl DockApp {
             *self.layout.borrow_mut() = layout;
         }
         let description = self.state.borrow().providers.iter().map(|p| {
-            let suffix = if p.last_known { " (마지막 측정값)" } else { "" };
+            let suffix = if p.desktop.is_some() { " (데스크톱 마지막 측정값)" } else if p.last_known { " (마지막 측정값)" } else { "" };
             format!("{} 잔여량 {}{suffix}", p.name, percent_text(p.remaining()))
         }).collect::<Vec<_>>().join(", ");
         set_accessible_name(&self.bar_canvas, &description);
@@ -1017,6 +1059,9 @@ fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).
 // Only display fixed messages. Never echo a provider error, path or account.
 fn claude_status(provider: &ProviderState) -> &'static str {
     if provider.linked && provider.error.is_none() && provider.updated_at.is_some() {
+        if is_claude_desktop(provider) {
+            return "Claude 데스크톱에서 마지막으로 확인한 사용량입니다.\n앱에서 설정 → 사용량을 열면 새 값이 저장될 수 있습니다.";
+        }
         if claude_last_known(provider) {
             return "최근 조회에 실패해 마지막 측정값을 표시합니다.\nClaude Code에서 새 응답을 받으면 다시 확인합니다.";
         }
@@ -1026,8 +1071,11 @@ fn claude_status(provider: &ProviderState) -> &'static str {
         return "Claude Code 로그인으로 사용량을 조회했습니다.";
     }
     match provider.error.as_deref().unwrap_or(&provider.note) {
-        "Claude Code login missing" | "Claude Code profile unavailable" =>
-            "Windows용 Claude Code에서 구독 계정으로 로그인하세요.\n웹 또는 데스크톱 앱 로그인만으로는 연결되지 않습니다.",
+        crate::claude_desktop::MISSING | "Claude Code login missing" =>
+            "Claude 데스크톱에 로그인하고 설정 → 사용량을 열어 보세요.\n앱에 저장된 최근 사용량을 1분마다 확인합니다. Claude Code 로그인도 지원합니다.",
+        crate::claude_desktop::AMBIGUOUS =>
+            "여러 Claude 프로필이나 조직의 사용량이 있어 표시를 중단했습니다.\n사용 중인 계정의 기록만 남으면 자동으로 다시 연결됩니다.",
+        "Claude Code profile unavailable" => "Claude Code 로그인 경로를 확인하세요.",
         "Claude custom statusline" =>
             "기존 상태줄 설정을 유지했습니다. 사용량 조회에 실패했습니다.\nClaude Code 로그인과 상태줄 연동을 확인하세요.",
         "Claude statusline disabled" =>
