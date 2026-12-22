@@ -38,7 +38,12 @@ fn read_binding(discover: &PathDiscovery) -> Result<Arc<Binding>, &'static str> 
 }
 
 #[derive(Default)]
-struct State { previous: Option<Arc<Binding>>, epoch: u64, published: Option<String> }
+struct State {
+    history: crate::forecast::History,
+    previous: Option<Arc<Binding>>,
+    epoch: u64,
+    published: Option<String>,
+}
 impl State {
     fn invalidate(&mut self) { self.published = None; self.epoch = self.epoch.saturating_add(1); }
 }
@@ -46,6 +51,13 @@ pub(crate) struct BoundCodex { http: SharedTransport, discover: PathDiscovery, s
 #[derive(PartialEq, Eq)]
 pub(crate) enum Visibility { Valid, Changed, Waiting }
 impl BoundCodex {
+    pub(crate) fn forecast(&self, note: &str, row: &crate::Row, at: chrono::DateTime<chrono::Utc>) -> crate::Forecast {
+        let Ok(mut state) = self.state.try_lock() else { return crate::Forecast::Unavailable; };
+        if state.published.as_deref() == Some(note) {
+            state.history.update(row, at, chrono::Utc::now())
+        } else { crate::Forecast::Unavailable }
+    }
+
     pub(crate) fn system(http: SharedTransport) -> Self {
         Self::with_path(http, Arc::new(|| codex::auth_path().map_err(|_| ())))
     }
@@ -62,6 +74,7 @@ impl BoundCodex {
         let Ok(mut state) = self.state.lock() else { return Visibility::Waiting; };
         if !matches!((&state.previous, &current), (Some(old), Ok(now)) if old.as_ref() == now.as_ref()) {
             state.invalidate();
+            state.history = Default::default();
             state.previous = current.ok();
             return Visibility::Changed;
         }
@@ -82,14 +95,14 @@ impl UsageSource for BoundCodex {
             Ok(value) => value,
             Err(reason) => {
                 let mut state = self.state.lock().map_err(|_| FetchError::NotConnected(KEY_UNAVAILABLE.into()))?;
-                state.invalidate(); state.previous = None;
+                state.history = Default::default(); state.invalidate(); state.previous = None;
                 return Err(FetchError::NotConnected(reason.into()));
             }
         };
         let epoch = {
             let mut state = self.state.lock().map_err(|_| FetchError::NotConnected(KEY_UNAVAILABLE.into()))?;
             if state.previous.as_ref().is_some_and(|old| old.as_ref() != before.as_ref()) {
-                state.invalidate(); state.previous = Some(before);
+                state.history = Default::default(); state.invalidate(); state.previous = Some(before);
                 return Err(FetchError::NotConnected(KEY_CHANGED.into()));
             }
             state.previous = Some(before.clone());
@@ -104,7 +117,7 @@ impl UsageSource for BoundCodex {
         let mut state = self.state.lock().map_err(|_| FetchError::NotConnected(KEY_UNAVAILABLE.into()))?;
         if state.epoch != epoch { return Err(FetchError::NotConnected(KEY_CHANGED.into())); }
         if !matches!(&after, Ok(current) if current.as_ref() == before.as_ref()) {
-            state.invalidate(); state.previous = after.ok();
+            state.history = Default::default(); state.invalidate(); state.previous = after.ok();
             return Err(FetchError::NotConnected(KEY_CHANGED.into()));
         }
         let Some(usage) = response.usage.filter(|_| response.status == codex::FetchStatus::Ok) else {

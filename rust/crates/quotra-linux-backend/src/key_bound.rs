@@ -38,6 +38,8 @@ impl Transport for BoundTransport {
 
 #[derive(Default)]
 struct State {
+    history: crate::forecast::History,
+
     previous: Option<Zeroizing<String>>,
     // A ProviderSource can return on timeout/cancellation while its worker still
     // owns this store. Do not start a new source until that worker releases it.
@@ -63,6 +65,13 @@ pub(crate) struct CheckedKey {
     #[cfg(test)] timeout: Option<Duration>,
 }
 impl CheckedKey {
+    pub(crate) fn forecast(&self, note: &str, row: &crate::Row, at: chrono::DateTime<chrono::Utc>) -> crate::Forecast {
+        let Ok(mut state) = self.state.try_lock() else { return crate::Forecast::Unavailable; };
+        if state.published.as_ref().is_some_and(|(id,time)| id==note && time.elapsed()<DISPLAY_LIFETIME) {
+            state.history.update(row, at, chrono::Utc::now())
+        } else { crate::Forecast::Unavailable }
+    }
+
     pub(crate) fn new(http: SharedTransport, store: SharedStore, kind: Kind) -> Self {
         Self { http, store, kind, busy: AtomicBool::new(false), state: Mutex::new(State::default()), #[cfg(test)] timeout: None }
     }
@@ -115,7 +124,7 @@ impl UsageSource for CheckedKey {
             Ok(key) => key,
             Err(reason) => {
                 let mut state = self.state.lock().map_err(|_| FetchError::NotConnected(KEY_UNAVAILABLE.into()))?;
-                state.invalidate(); state.previous = None;
+                state.history = Default::default(); state.invalidate(); state.previous = None;
                 return Err(FetchError::NotConnected(reason.into()));
             }
         };
@@ -124,7 +133,7 @@ impl UsageSource for CheckedKey {
         let epoch = {
             let mut state = self.state.lock().map_err(|_| FetchError::NotConnected(KEY_UNAVAILABLE.into()))?;
             if state.previous.as_ref().is_some_and(|key| key.as_str() != before.as_str()) {
-                state.invalidate(); state.previous = Some(before);
+                state.history = Default::default(); state.invalidate(); state.previous = Some(before);
                 return Err(FetchError::NotConnected(KEY_CHANGED.into()));
             }
             state.previous = Some(Zeroizing::new(before.to_string()));
@@ -147,8 +156,8 @@ impl UsageSource for CheckedKey {
         if state.epoch != epoch { return Err(FetchError::NotConnected(KEY_CHANGED.into())); }
         match after {
             Ok(key) if key.as_str() == before.as_str() => (),
-            Ok(key) => { state.invalidate(); state.previous = Some(key); return Err(FetchError::NotConnected(KEY_CHANGED.into())); }
-            Err(reason) => { state.invalidate(); state.previous = None; return Err(FetchError::NotConnected(reason.into())); }
+            Ok(key) => { state.history = Default::default(); state.invalidate(); state.previous = Some(key); return Err(FetchError::NotConnected(KEY_CHANGED.into())); }
+            Err(reason) => { state.history = Default::default(); state.invalidate(); state.previous = None; return Err(FetchError::NotConnected(reason.into())); }
         }
         match result {
             Ok(mut snapshot) => {

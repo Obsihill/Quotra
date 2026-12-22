@@ -5,7 +5,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, GestureClick, Label, Orientation, Popover, ProgressBar, ScrolledWindow};
-use quotra_linux_backend::{Backend, Mode, Row};
+use quotra_linux_backend::{Backend, Forecast, Mode, Row};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -201,6 +201,22 @@ fn help_status(status: &str, demo: bool) -> &'static str {
         _ => "상태: 알 수 없음",
     }
 }
+fn forecast_text(value: Forecast) -> (String, String) {
+    let dash = "—".to_string();
+    match value {
+        Forecast::Unavailable => (dash.clone(), dash),
+        Forecast::Collecting => ("측정 중".into(), dash),
+        Forecast::Idle => ("소모 속도 낮음".into(), dash),
+        Forecast::Estimate { minutes, rate, .. } => {
+            let time = [(minutes / 1440, "일"), (minutes / 60 % 24, "시간"), (minutes % 60, "분")]
+                .into_iter().filter(|(v,_)| *v > 0)
+                .map(|(v,unit)| format!("{v}{unit}")).collect::<Vec<_>>().join(" ");
+            let speed = if rate.fract().abs() < 0.05 { format!("{rate:.0}%p/h") }
+                        else { format!("{rate:.1}%p/h") };
+            (format!("약 {time}"), speed)
+        }
+    }
+}
 struct DetailWindow { title: Label, value: Label, progress: ProgressBar }
 struct DetailView {
     root: GtkBox,
@@ -211,6 +227,8 @@ struct DetailView {
     title: Label,
     status: Label,
     windows: Vec<DetailWindow>,
+    eta: Label,
+    speed: Label,
     reset: Label,
     reset_at: Rc<Cell<Option<i64>>>,
 }
@@ -233,13 +251,15 @@ impl DetailView {
             windows.push(DetailWindow { title, value, progress });
         }
         root.append(&gtk::Separator::new(Orientation::Horizontal));
-        let mut reset=None;
-        for name in ["예상 소진까지", "쿼터 초기화", "현재 소모 속도"] {
-            let line=pair(name,"—","muted","detail-value"); line.set_margin_top(3);
-            if name == "쿼터 초기화" { reset=Some(line.last_child().unwrap().downcast::<Label>().unwrap()); }
+        let metric = |name: &str| {
+            let line = pair(name,"—","muted","detail-value");
+            line.set_margin_top(3);
             root.append(&line);
-        }
-        let reset=reset.unwrap();
+            line.last_child().unwrap().downcast::<Label>().unwrap()
+        };
+        let eta = metric("예상 소진까지");
+        let reset = metric("쿼터 초기화");
+        let speed = metric("현재 소모 속도");
         let reset_at=Rc::new(Cell::new(None));
         { let weak=reset.downgrade(); let reset_at=reset_at.clone();
           glib::timeout_add_local(Duration::from_secs(30), move || {
@@ -271,13 +291,13 @@ impl DetailView {
             help_button=Some(open); help_back=Some(back); status_help=Some(status_label);
         }
         stack.add_named(&main,Some("detail")); stack.set_visible_child_name("detail"); root.append(&stack);
-        let view=Self { root, stack, help_button, help_back, help_status: status_help, title, status, windows, reset, reset_at };
+        let view=Self { root, stack, help_button, help_back, help_status: status_help, title, status, windows, eta, speed, reset, reset_at };
         view.update(row,demo); view
     }
     fn update(&self, row: &Row, demo: bool) {
         if let Some(status)=&self.help_status { status.set_text(help_status(&row.status,demo)); }
         self.title.set_text(&row.name);
-        self.status.set_text(&if demo { format!("예시 · {}",row.status) } else { row.status.clone() });
+        self.status.set_text(&if matches!(row.forecast, Forecast::Estimate { resets_first:true, .. }) { format!("초기화 우선 · {}",row.status) } else if demo { format!("예시 · {}",row.status) } else { row.status.clone() });
         for label in [&self.title,&self.status] {
             if label.ellipsize()!=gtk::pango::EllipsizeMode::None { label.set_tooltip_text(Some(&label.text())); }
         }
@@ -289,7 +309,9 @@ impl DetailView {
             widgets.title.set_text(&window_label(title)); widgets.value.set_text(&percent(value));
             widgets.progress.set_fraction(valid(value).unwrap_or(0.0)); set_level(&widgets.progress,value);
         }
-        // Rates and forecasts are not exposed by the backend.
+        let (eta,speed) = forecast_text(row.forecast);
+        self.eta.set_text(&eta);
+        self.speed.set_text(&speed);
         let at=if short_is_primary(row) { row.primary_reset } else if valid(row.secondary).is_some() { row.secondary_reset } else { row.primary_reset };
         self.reset_at.set(at); self.reset.set_text(&reset_text(at,now()));
         if self.reset.ellipsize()!=gtk::pango::EllipsizeMode::None { self.reset.set_tooltip_text(Some(&self.reset.text())); }
@@ -306,6 +328,8 @@ struct RowView {
     pop: Popover,
     detail: DetailView,
     locked: Rc<Cell<bool>>,
+    in_button: Rc<Cell<bool>>,
+    in_pop: Rc<Cell<bool>>,
     restore_until: Rc<Cell<Option<Instant>>>,
     scroll_handler: Option<(gtk::Adjustment, glib::SignalHandlerId)>,
 }
@@ -321,6 +345,12 @@ impl RowView {
             self.value.set_text(&percent(remaining(row)));
             set_level(&self.value,remaining(row));
             self.charge.set(remaining(row));
+            if self.charge.get().is_none() {
+                self.restore_until.set(None);
+                self.locked.set(false);
+                self.pop.popdown();
+            }
+            self.button.set_visible(self.charge.get().is_some());
             self.battery.queue_draw();
             self.detail.update(row,demo);
             self.row = row.clone();
@@ -333,6 +363,7 @@ fn install_row(bar: &GtkBox, row: &Row, demo: bool, dark: Rc<Cell<bool>>, scroll
     let content = GtkBox::new(Orientation::Horizontal, 9); content.append(&name);
     let charge = Rc::new(Cell::new(remaining(row)));
     let battery = battery(charge.clone(),dark); content.append(&battery);
+    button.set_visible(charge.get().is_some());
     let value = label(&percent(remaining(row)),"percent"); value.add_css_class(level(remaining(row))); content.append(&value);
     button.set_child(Some(&content));
     let pop = Popover::new(); pop.set_autohide(false); pop.set_has_arrow(false); pop.set_position(gtk::PositionType::Bottom);
@@ -407,7 +438,7 @@ fn install_row(bar: &GtkBox, row: &Row, demo: bool, dark: Rc<Cell<bool>>, scroll
         })
     };
     bar.append(&button);
-    RowView { id: row.id.clone(), row: row.clone(), button, name, value, charge, battery, pop, detail, locked, restore_until, scroll_handler: Some((adjustment,scroll_handler)) }
+    RowView { id: row.id.clone(), row: row.clone(), button, name, value, charge, battery, pop, detail, locked, in_button, in_pop, restore_until, scroll_handler: Some((adjustment,scroll_handler)) }
 }
 
 const OPENAI_BILLING_URI: &str = "https://platform.openai.com/settings/organization/billing/overview";
@@ -457,7 +488,7 @@ impl BarView {
 }
 fn fingerprint(rows: &[Row], credit: &Option<String>, dark: bool) -> String {
     let mut s = format!("{:?}|{dark}", credit);
-    for r in rows { s.push_str(&format!("|{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}", r.id,r.name,r.primary_label,r.secondary_label,r.primary,r.secondary,r.primary_reset,r.secondary_reset,r.status)); }
+    for r in rows { s.push_str(&format!("{:?}",r.forecast)); s.push_str(&format!("|{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}", r.id,r.name,r.primary_label,r.secondary_label,r.primary,r.secondary,r.primary_reset,r.secondary_reset,r.status)); }
     s
 }
 fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &ApplicationWindow, shell: Shell, launcher: Launcher) -> BarView {
@@ -484,7 +515,7 @@ fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &Applicatio
           let start=origin.take();
           if let Some(start)=start.filter(|_| position_opt_in()) {
               let weak=weak.clone(); let shell=shell.clone();
-              glib::timeout_add_local_once(Duration::from_millis(500),move || {
+              glib::timeout_add_local_once(Duration::from_millis(120),move || {
                   if let Some(window)=weak.upgrade() { save_drag_position(&window,&shell,start); }
               });
           }
@@ -546,9 +577,8 @@ fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &Applicatio
 }
 
 fn position_opt_in() -> bool {
-    std::env::var("QUOTRA_SAVE_POSITION").as_deref()==Ok("1") &&
-        std::env::var_os("WAYLAND_DISPLAY").is_none() &&
-        !std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.eq_ignore_ascii_case("wayland"))
+    // Only the X11 shell (including XWayland) calls the position APIs.
+    std::env::var("QUOTRA_SAVE_POSITION").as_deref()!=Ok("0")
 }
 type Rect=(i32,i32,i32,i32);
 fn monitor_topology(window: &ApplicationWindow) -> Option<Vec<Rect>> {
@@ -693,6 +723,12 @@ fn shell_tick(window: &ApplicationWindow, bar: &GtkBox, shell: &Shell) {
             if !s.x11.as_ref().unwrap().hotkey { eprintln!("Global shortcut unavailable; auto-hide disabled to keep the bar reachable."); }
         } else { eprintln!("Non-X11 display: global shortcut, X11 movement and always-on-top are unavailable."); }
     }
+    if s.x11.is_some() && !s.restore_position_checked && window.width()>0 && window.height()>0 {
+        s.restore_position_checked=true;
+        drop(s);
+        restore_saved_position(window,shell);
+        s=shell.borrow_mut();
+    }
     let Some(x)=s.x11.as_ref() else { drop(s); refresh_pin(shell); return; };
     let above=(x.supports_above && window.is_mapped()).then(|| x.above());
     let key=x.hotkey && x.hotkey_pressed();
@@ -746,6 +782,36 @@ fn build_ui(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool) {
     let launcher: Launcher = Rc::new(|uri| gtk::gio::AppInfo::launch_default_for_uri(uri, None::<&gtk::gio::AppLaunchContext>).map_err(|e| e.to_string()));
     build_ui_with_launcher(app,backend,demo,launcher);
 }
+// A GTK popover has its own X11 surface. KWin can minimize the parent
+// without unmapping the GTK widget, so handle both paths.
+fn follow_parent(window: &ApplicationWindow, view: &Rc<RefCell<BarView>>, menu: &Popover) {
+    let view = Rc::downgrade(view);
+    let menu = menu.downgrade();
+    let dismiss = move || {
+        if let Some(view) = view.upgrade() {
+            for row in &view.borrow().rows {
+                row.restore_until.set(None);
+                row.locked.set(false);
+                row.in_button.set(false);
+                row.in_pop.set(false);
+                row.pop.set_visible(false);
+                row.detail.stack.set_visible_child_name("detail");
+            }
+        }
+        if let Some(menu) = menu.upgrade() { menu.set_visible(false); }
+    };
+    let on_unmap = dismiss.clone();
+    window.connect_unmap(move |_| on_unmap());
+    window.connect_realize(move |window| {
+        if let Some(surface) = window.surface().and_then(|s| s.downcast::<gdk::Toplevel>().ok()) {
+            let dismiss = dismiss.clone();
+            surface.connect_state_notify(move |top| {
+                if top.state().contains(gdk::ToplevelState::MINIMIZED) { dismiss(); }
+            });
+        }
+    });
+}
+
 fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool, launcher: Launcher) {
     let css = gtk::CssProvider::new(); css.load_from_data(CSS);
     if let Some(display)=gdk::Display::default() { gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION); }
@@ -821,16 +887,18 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
           }
       });
     }
-    let mut view=build_bar(&bar,demo,dark.clone(),&window,shell.clone(),launcher);
+    let view=Rc::new(RefCell::new(build_bar(&bar,demo,dark.clone(),&window,shell.clone(),launcher)));
+    follow_parent(&window, &view, &menu);
     let last=Rc::new(RefCell::new(String::new()));
     let fit_window=window.clone();
     let update = move || {
         let (rows,credit) = { let backend=backend.borrow(); (backend.snapshot(),backend.credit()) };
         let key=fingerprint(&rows,&credit,dark.get());
+        let mut view=view.borrow_mut();
         if *last.borrow()!=key { view.update(&rows,&credit); *last.borrow_mut()=key; }
         fit_bar(&fit_window,&view,&shell);
     };
-    let mut update=update;
+
     update(); window.present();
     glib::timeout_add_local(Duration::from_secs(1), move || { update(); glib::ControlFlow::Continue });
 }
@@ -838,13 +906,66 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] #[ignore]
+    fn pinned_popup_follows_parent() {
+        gtk::init().unwrap();
+        let window=ApplicationWindow::builder().title("Quotra popup test").decorated(false).build();
+        let bar=GtkBox::new(Orientation::Horizontal,0);
+        window.set_child(Some(&bar));
+        let menu=Popover::new();
+        menu.set_parent(&bar);
+        let view=Rc::new(RefCell::new(build_bar(&bar,true,Rc::new(Cell::new(true)),&window,
+            Rc::new(RefCell::new(ShellState::default())), Rc::new(|_|Ok(())))));
+        follow_parent(&window,&view,&menu);
+        let rows=Backend::start(Mode::Demo).unwrap().snapshot();
+        view.borrow_mut().update(&rows,&None);
+        window.present(); pump();
+        for minimize in [true,false] {
+            let v=view.borrow();
+            let row=&v.rows[0];
+            row.button.emit_clicked(); pump();
+            assert!(row.locked.get() && row.pop.is_mapped());
+            row.restore_until.set(Some(Instant::now()+Duration::from_secs(1)));
+            if minimize && std::env::var_os("QUOTRA_TEST_KWIN_HIDE").is_some() {
+                for _ in 0..12 {
+                    pump();
+                    if window.surface().unwrap().downcast::<gdk::Toplevel>().unwrap().state().contains(gdk::ToplevelState::MINIMIZED) {break;}
+                }
+                assert!(window.surface().unwrap().downcast::<gdk::Toplevel>().unwrap().state().contains(gdk::ToplevelState::MINIMIZED));
+            } else if minimize {window.minimize();} else {window.set_visible(false);}
+            pump(); pump();
+            assert!(!row.pop.is_mapped() && !row.pop.get_visible());
+            assert!(!row.locked.get() && row.restore_until.get().is_none());
+            window.unminimize(); window.present(); pump();
+            assert!(!row.pop.is_mapped());
+        }
+        menu.unparent();
+        window.close();
+    }
+
+    #[test] #[ignore] fn provider_visibility() {
+        gtk::init().unwrap();
+        let mut row=Row{forecast:Forecast::Unavailable,id:"codex".into(),name:"Test".into(),primary_label:"".into(),secondary_label:"".into(),primary:None,secondary:None,primary_reset:None,secondary_reset:None,status:String::new()};
+        let container=GtkBox::new(Orientation::Horizontal,0);
+        let mut view=install_row(&container,&row,true,Rc::new(Cell::new(false)),&ScrolledWindow::new());
+        assert!(!view.button.get_visible());
+        for v in [Some(0.0),None,Some(0.4),Some(f64::NAN),Some(1.0)] { row.primary=v; view.update(&row,true,false); assert_eq!(view.button.get_visible(),valid(v).is_some()); }
+    }
+    #[test]
+    fn windows_forecast_labels() {
+        let estimate = |minutes,rate| forecast_text(Forecast::Estimate {minutes,rate,resets_first:false});
+        assert_eq!(estimate(191,27.),("약 3시간 11분".into(),"27%p/h".into()));
+        assert_eq!(estimate(8,37.5),("약 8분".into(),"37.5%p/h".into()));
+        assert_eq!(forecast_text(Forecast::Collecting).0,"측정 중");
+        assert_eq!(forecast_text(Forecast::Idle).0,"소모 속도 낮음");
+    }
     #[test] fn values_are_remaining_not_used() { assert_eq!(percent(Some(0.86)),"86%"); assert_eq!(percent(Some(1.2)),"100%"); assert_eq!(percent(Some(-1.0)),"0%"); }
     #[test] fn window_labels_explicitly_say_remaining() { assert_eq!(window_label("세션"),"세션 잔여량"); assert_eq!(window_label("세션 잔여량"),"세션 잔여량"); }
     #[test] fn nonfinite_and_missing_are_unknown() { assert_eq!(percent(Some(f64::NAN)),"—"); assert_eq!(percent(Some(f64::INFINITY)),"—"); assert_eq!(percent(None),"—"); }
     #[test] fn threshold_boundaries() { assert_eq!(level(Some(0.0)),"empty"); assert_eq!(level(Some(0.1)),"danger"); assert_eq!(level(Some(0.2)),"warning"); assert_eq!(level(Some(0.201)),"normal"); }
     #[test] fn resets_are_safe_and_readable() { assert_eq!(reset_text(None,0),"정보 없음"); assert_eq!(reset_text(Some(0),100),"0분 후"); assert_eq!(reset_text(Some(90000),0),"1일 1시간 후"); assert_eq!(reset_text(Some(i64::MIN),i64::MAX),"0분 후"); }
     #[test] fn short_window_and_claude_primary_are_preferred() {
-        let mut row = Row { id:"codex".into(), name:"ChatGPT".into(), primary_label:"주간".into(), secondary_label:"세션".into(), primary:Some(0.92), secondary:Some(0.86), primary_reset:None, secondary_reset:None, status:String::new() };
+        let mut row = Row { forecast:Forecast::Unavailable, id:"codex".into(), name:"ChatGPT".into(), primary_label:"주간".into(), secondary_label:"세션".into(), primary:Some(0.92), secondary:Some(0.86), primary_reset:None, secondary_reset:None, status:String::new() };
         assert_eq!(remaining(&row),Some(0.86));
         row.secondary=Some(f64::NAN); assert_eq!(remaining(&row),Some(0.92));
         row.id="claude".into(); row.primary_label="5시간".into(); row.secondary=Some(0.86);
@@ -874,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_connection_help_pointer() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -891,7 +1012,8 @@ mod tests {
         // rows so disconnected/error statuses can be exercised without live I/O.
         let backend=Backend::start(Mode::Demo).unwrap();
         let mut rows=backend.snapshot();
-        for row in &mut rows { row.primary=None; row.secondary=None; row.status="등록 안 됨".into(); }
+        // Keep synthetic quotas visible while exercising each help status.
+        for row in &mut rows { row.status="등록 안 됨".into(); }
         let mut view=build_bar(&bar,false,Rc::new(Cell::new(true)),&window,shell.clone(),launcher);
         view.update(&rows,&None); fit_bar(&window,&view,&shell); window.present(); pump();
         shell_tick(&window,&bar,&shell); fit_bar(&window,&view,&shell); pump();
@@ -968,7 +1090,7 @@ mod tests {
 
     // Run explicitly in a private Xvfb/Openbox/D-Bus session; no real URI is launched.
     #[test]
-    #[ignore = "requires an isolated GTK display; see README"]
+    #[ignore = "requires an isolated GTK display; see DEVELOPMENT.md"]
     fn isolated_refresh_and_billing_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(), Ok("1"));
         gtk::init().unwrap();
@@ -1054,7 +1176,7 @@ mod tests {
     // Uses real XTest pointer events rather than emitting GTK signals. Run at
     // multiple isolated Xvfb resolutions (including one wider than the bar).
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_responsive_pointer_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(), Ok("1"));
         gtk::init().unwrap();
@@ -1138,7 +1260,7 @@ mod tests {
     // launcher. Demo refresh is a no-op in the backend, so the separate test
     // above also injects changed snapshots to verify detail continuity.
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_demo_refresh_pointer() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -1202,7 +1324,7 @@ mod tests {
         window.destroy(); backend.borrow_mut().shutdown(); pump();
     }
     #[test]
-    #[ignore = "requires an isolated Xvfb/Openbox and D-Bus session; see README"]
+    #[ignore = "requires an isolated Xvfb/Openbox and D-Bus session; see DEVELOPMENT.md"]
     fn isolated_unmapped_tray_context() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -1230,7 +1352,7 @@ mod tests {
         window.destroy(); backend.borrow_mut().shutdown(); pump();
     }
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_context_menu_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();

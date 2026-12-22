@@ -53,6 +53,8 @@ impl ReadFailure {
 }
 #[derive(Default)]
 struct State {
+    history: crate::forecast::History,
+
     previous: Option<Observation>,
     epoch: u64,
     published: Option<(String, Instant)>,
@@ -81,12 +83,14 @@ impl State {
             .is_some_and(|old| *old != observation);
         self.previous = Some(observation);
         if changed {
+            self.history = Default::default();
             self.invalidate();
             return Err(Error::AccountChanged);
         }
         Ok(())
     }
     fn failed_read(&mut self, error: &Error) {
+        self.history = Default::default();
         self.previous = None;
         self.published = None;
         self.read_failure = match error {
@@ -216,6 +220,13 @@ pub(crate) struct BoundClaude {
     busy: Arc<AtomicBool>,
 }
 impl BoundClaude {
+    pub(crate) fn forecast(&self, note: &str, row: &crate::Row, at: chrono::DateTime<chrono::Utc>) -> crate::Forecast {
+        let Ok(mut state) = self.state.try_lock() else { return crate::Forecast::Unavailable; };
+        if state.published.as_ref().is_some_and(|(id,time)| id==note && time.elapsed()<DISPLAY_LIFETIME) {
+            state.history.update(row, at, chrono::Utc::now())
+        } else { crate::Forecast::Unavailable }
+    }
+
     #[cfg(test)]
     pub(crate) fn unavailable_for_test() -> Self {
         Self::spawn(Box::new(|_| {

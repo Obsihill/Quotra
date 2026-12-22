@@ -1,4 +1,6 @@
 //! Linux backend. Construction in Demo is entirely synthetic; Live is explicit.
+mod forecast;
+pub use forecast::Forecast;
 mod credit;
 mod codex_bound;
 mod claude_bound;
@@ -26,6 +28,7 @@ pub struct Row {
     /// Unix seconds.
     pub primary_reset: Option<i64>, pub secondary_reset: Option<i64>,
     pub status: String,
+    pub forecast: Forecast,
 }
 
 enum Engine {
@@ -130,6 +133,13 @@ fn live_bound_rows(coordinator: &Coordinator, codex: &codex_bound::BoundCodex, c
             row.primary_reset = None; row.secondary_reset = None;
             row.status = "조회 중 또는 값 만료".into();
         }
+        if let Some(at) = state.updated_at.filter(|_| state.error.is_none() && (row.primary.is_some() || row.secondary.is_some())) {
+            row.forecast = match row.id.as_str() {
+                "codex" => codex.forecast(&state.note, &row, at),
+                "claude" => claude.map_or(Forecast::Unavailable, |src| src.forecast(&state.note, &row, at)),
+                _ => checked.map_or(Forecast::Unavailable, |src| src.forecast(&state.note, &row, at)),
+            };
+        }
         row
     }).collect()
 }
@@ -157,7 +167,7 @@ fn project(s: &ProviderState) -> Row {
         else if !s.linked && s.catalog.id == "claude" && s.note == claude_bound::MISSING_CREDENTIAL { "자격 증명 없음" }
         else if !s.linked { "등록 안 됨" }
         else if s.updated_at.is_some() { "연결됨" } else { "조회 중" };
-    Row { id: s.catalog.id.clone(), name: s.catalog.name.clone(), primary_label: safe_label(&s.primary_label), secondary_label: safe_label(&s.secondary_label), primary: remaining(primary), secondary: remaining(secondary), primary_reset: primary.and_then(|w| w.resets_at.map(|t| t.timestamp())), secondary_reset: secondary.and_then(|w| w.resets_at.map(|t| t.timestamp())), status: status.into() }
+    Row { forecast: Forecast::Unavailable, id: s.catalog.id.clone(), name: s.catalog.name.clone(), primary_label: safe_label(&s.primary_label), secondary_label: safe_label(&s.secondary_label), primary: remaining(primary), secondary: remaining(secondary), primary_reset: primary.and_then(|w| w.resets_at.map(|t| t.timestamp())), secondary_reset: secondary.and_then(|w| w.resets_at.map(|t| t.timestamp())), status: status.into() }
 }
 fn demo_rows_at(now: i64) -> Result<Vec<Row>, String> {
     catalog()?.into_iter().filter(|x| x.enabled).map(|entry| {
@@ -168,7 +178,10 @@ fn demo_rows_at(now: i64) -> Result<Vec<Row>, String> {
             "opencode-go" => (0.34, 0.05, 1036800, 4200),
             _ => return Err("unknown demo provider".into()),
         };
-        Ok(Row { id: entry.id, name: entry.name, primary_label: entry.primary_label, secondary_label: entry.secondary_label, primary: Some(primary), secondary: Some(secondary), primary_reset: now.checked_add(pr), secondary_reset: now.checked_add(sr), status: "시연용 데이터".into() })
+        let rate: f64 = match entry.id.as_str() { "codex" => 27., "claude" => 28., _ => 37.5 };
+        let minutes = (secondary * 6000.0_f64 / rate).round() as i64;
+        let forecast = Forecast::Estimate { rate, minutes, resets_first: minutes*60 > sr };
+        Ok(Row { forecast, id: entry.id, name: entry.name, primary_label: entry.primary_label, secondary_label: entry.secondary_label, primary: Some(primary), secondary: Some(secondary), primary_reset: now.checked_add(pr), secondary_reset: now.checked_add(sr), status: "시연용 데이터".into() })
     }).collect()
 }
 
