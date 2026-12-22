@@ -21,6 +21,7 @@ CloseApplicationsFilter=*.exe
 RestartApplications=no
 OutputBaseFilename=Quotra-Rust-Setup-{#AppVersion}-win-x64
 VersionInfoVersion={#AppVersion}.0
+SetupIconFile=..\..\rust\crates\quotra-widget\assets\Quotra.ico
 UninstallDisplayIcon={app}\quotra-widget.exe
 
 [Files]

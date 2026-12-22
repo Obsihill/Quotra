@@ -145,6 +145,9 @@ pub(crate) fn configure_presenter(window: &Window) -> naui::Result<()> {
     xaml.SetExtendsContentIntoTitleBar(true)
         .map_err(|e| error("extend content into title bar", e))?;
     let app = xaml.AppWindow().map_err(|e| error("get AppWindow", e))?;
+    if let Ok(icon) = crate::tray_icon::icon_path() {
+        let _ = app.SetIcon(&windows_core::HSTRING::from(icon.as_os_str()));
+    }
     if let Ok(presenter) = app.Presenter() {
         if let Ok(overlapped) = presenter.cast::<OverlappedPresenter>() {
             overlapped
