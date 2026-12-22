@@ -50,13 +50,13 @@ fn menus_have_current_order_labels_and_checked_state() {
     for startup in [false, true] {
         let menu = build_menu(startup).unwrap();
         let handle = menu.0;
-        assert_eq!(unsafe { GetMenuItemCount(handle) }, 4);
-        let ids = [1, 4, 0, 3];
+        assert_eq!(unsafe { GetMenuItemCount(handle) }, 5);
+        let ids = [1, 4, 5, 0, 3];
         for (index, id) in ids.into_iter().enumerate() {
             assert_eq!(unsafe { GetMenuItemID(handle, index as i32) }, id);
         }
         assert_ne!(
-            unsafe { GetMenuState(handle, 2, MF_BYPOSITION) } & MF_SEPARATOR,
+            unsafe { GetMenuState(handle, 3, MF_BYPOSITION) } & MF_SEPARATOR,
             0
         );
         let flags =
@@ -65,9 +65,10 @@ fn menus_have_current_order_labels_and_checked_state() {
         let labels = [
             "위젯 표시 / 숨기기",
             "Windows 로그인 시 실행",
+            "Claude 연결 상태",
             "종료",
         ];
-        for (id, expected) in [1, 4, 3].into_iter().zip(labels) {
+        for (id, expected) in [1, 4, 5, 3].into_iter().zip(labels) {
             let mut buffer = [0u16; 128];
             let len = unsafe {
                 GetMenuStringW(

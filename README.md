@@ -29,14 +29,16 @@ Linux GTK 위젯은 아직 개발 중입니다. Ubuntu 24.04 x86-64에서 합성
 
 작업 표시줄의 Quotra 아이콘을 우클릭하고 **Windows 로그인 시 실행**을 선택하세요. 체크 표시가 있으면 다음 로그인부터 위젯이 자동으로 시작됩니다.
 
-![자동 실행이 켜진 Quotra 트레이 메뉴](docs/readme/tray-017.png)
+![자동 실행과 Claude 연결 상태를 확인할 수 있는 Quotra 트레이 메뉴](docs/readme/tray-019.png)
 
 <details>
 <summary>Claude Code 구독 한도 연결</summary>
 
-Windows에서 Claude Code에 로그인하면 Quotra가 5시간·주간 한도를 읽습니다. Claude Code 상태줄에 최신 한도가 들어오면 그 값을 우선 사용하고, 새 상태줄 값이 없으면 Claude Code 로그인으로 조회합니다.
+1. Windows용 Claude Code에서 구독 계정으로 로그인합니다. 웹·데스크톱 앱 로그인만으로는 연결되지 않습니다.
+2. Quotra 실행 후 1분 이내에 비어 있는 사용자 상태줄에 수집기가 등록됩니다. Claude Code에서 첫 응답을 받으면 지원 구독의 5시간·주간 한도를 확인할 수 있습니다.
+3. 표시되지 않으면 트레이에서 **Quotra 우클릭 → Claude 연결 상태**를 확인하세요.
 
-상태줄 연동을 사용하려면 Claude Code의 사용자 `settings.json`에 아래 `statusLine` 항목을 추가하세요. 경로는 실제 Quotra 설치 위치에 맞추세요. 이미 다른 상태줄을 쓰고 있다면 기존 설정을 유지하거나 필요한 경우에만 직접 교체하세요.
+**상태줄 관리**  기존 설정은 보존합니다. 자동 등록한 `statusLine`을 Claude Code의 사용자 `settings.json`에서 삭제하면 다시 추가하지 않습니다. 직접 연결할 경우 아래 예시의 설치 경로를 수정하세요.
 
 ```json
 {
@@ -47,7 +49,7 @@ Windows에서 Claude Code에 로그인하면 Quotra가 5시간·주간 한도를
 }
 ```
 
-Claude Code에서 응답을 한 번 받으면 상태줄에 구독 한도가 전달됩니다. Claude Code가 한도를 제공하는 구독이 필요합니다. [Claude Code 상태줄 문서](https://code.claude.com/docs/en/statusline#available-data)
+Quotra는 [Claude Code 상태줄](https://code.claude.com/docs/en/statusline#available-data)을 우선 사용하고, 최근 2분 내 값이 없으면 기존 로그인으로 조회합니다. 일시적인 실패 시 **마지막 측정값**으로 표시하고 예측을 중단합니다. 토큰 갱신은 Claude Code가 담당합니다. 계정·조직을 확인할 수 없는 상태에서 토큰이 바뀌면 Claude Code에서 새 세션을 시작하세요.
 
 </details>
 

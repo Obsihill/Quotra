@@ -432,6 +432,7 @@ fn build_menu(startup: bool) -> Option<Menu> {
             TrayCommand::ToggleRunAtStartup as usize,
             Some("Windows 로그인 시 실행"),
         ),
+        (MF_STRING, TrayCommand::ClaudeStatus as usize, Some("Claude 연결 상태")),
         (MF_SEPARATOR, 0, None),
         (MF_STRING, TrayCommand::Exit as usize, Some("종료")),
     ];

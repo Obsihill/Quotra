@@ -30,9 +30,11 @@ Quotra registers `StatuslineFallbackSource::for_widget` for the current Claude
 Code profile or the profile explicitly selected with `--claude-home`. It reads
 fresh, credential-bound statusline observations first, then uses the local Code
 OAuth login when a fresh observation is unavailable. The collector is bundled in
-the Windows installer and invoked by Claude Code once the user configures it.
-Both routes share one opaque, process-local generation for the checked login
-file. A detected login change clears the current values, and the next poll can
+the Windows installer. The widget registers it for detected Windows logins
+with no existing status line. On a temporary lookup failure, a cached sample
+can be displayed with its original timestamp until reset, outside forecasting.
+Both routes share one process-local generation for the account and organization
+UUIDs when available, or the access token. A login change clears the current values, and the next poll can
 bind the new login. The widget uses those generations for its in-memory forecast.
 
 ## Explicit pinned statusline reader

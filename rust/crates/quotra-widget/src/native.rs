@@ -279,7 +279,8 @@ fn action(event: &ShellEvent) -> Action {
         ShellEvent::TrayCommandRequested(TrayCommand::ToggleRunAtStartup) => {
             Action::StartupUnavailable
         }
-        ShellEvent::TrayIconAdded | ShellEvent::TrayIconFailed(_) => Action::Diagnostic,
+        ShellEvent::TrayCommandRequested(TrayCommand::ClaudeStatus)
+        | ShellEvent::TrayIconAdded | ShellEvent::TrayIconFailed(_) => Action::Diagnostic,
     }
 }
 

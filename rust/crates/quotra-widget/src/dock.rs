@@ -55,6 +55,7 @@ struct Provider {
     reset_at: Option<DateTime<Utc>>,
     depletion: Depletion,
     statusline: bool,
+    last_known: bool,
 }
 impl Provider {
     fn remaining(&self) -> Option<f64> { self.session.or(self.weekly) }
@@ -154,9 +155,17 @@ fn is_claude_statusline(provider: &ProviderState) -> bool {
     provider.catalog.id == "claude" && provider.note == quotra_claude_source::fallback::STATUSLINE_NOTE
 }
 
+fn claude_last_known(provider: &ProviderState) -> bool {
+    provider.catalog.id == "claude"
+        && (provider.error.is_some() || provider.note == quotra_claude_source::fallback::CACHED_NOTE)
+}
+
 fn visible_window<'a>(provider: &ProviderState, usage: Option<&'a quotra_providers::WindowUsage>, now: DateTime<Utc>) -> Option<&'a quotra_providers::WindowUsage> {
     let usage = usage.filter(|window| window.used.is_finite())?;
-    if is_claude_statusline(provider) {
+    if claude_last_known(provider) {
+        if now - provider.updated_at? > quotra_claude::statusline::MAX_CACHE_AGE
+            || usage.resets_at.is_none_or(|at| at <= now) { return None; }
+    } else if is_claude_statusline(provider) {
         let captured = provider.updated_at?;
         if now - captured > quotra_claude::statusline::MAX_SAMPLE_AGE || usage.resets_at.is_none_or(|at| at <= now) {
             return None;
@@ -243,7 +252,7 @@ fn draw_bar(p: &mut Painter, providers: &[Provider], layout: &Layout, state: &Vi
         p.text(&provider.name, Point::new(row.name_x, 18.0), 17.0, name_color);
         p.text(&provider.name, Point::new(row.name_x + 0.25, 18.0), 17.0, name_color);
         let level = provider.level();
-        let color = level_color(level, dark);
+        let color = if provider.last_known { muted } else { level_color(level, dark) };
         battery(p, row.battery_x, 18.0, provider.remaining(), color, muted);
         let remaining = provider.remaining().map(|v| format!("{:.0}%", (v*100.0).round())).unwrap_or_else(|| "—".into());
         p.set_text_align(Align::End);
@@ -300,6 +309,7 @@ fn draw_tip(p: &mut Painter, provider: &Provider, state: &ViewState) {
     p.text(&provider.name, Point::new(12.0, 10.0), 13.0, fg);
     p.set_text_align(Align::End);
     let status = if state.demo { format!("예시 · {status}") }
+        else if provider.last_known { "마지막 측정값".to_owned() }
         else if matches!(provider.depletion, Depletion::Estimate { resets_first: true, .. }) { format!("초기화 우선 · {status}") }
         else if provider.statusline { format!("상태줄 · {status}") }
         else { status.to_owned() };
@@ -366,7 +376,7 @@ impl ViewState {
 fn initial_providers(entries: &[CatalogEntry]) -> Vec<Provider> {
     entries.iter().filter(|entry| entry.enabled).map(|entry| Provider {
         id: entry.id.clone(), name: entry.name.clone(), session: None, weekly: None,
-        reset_at: None, depletion: Depletion::Unavailable, statusline: false,
+        reset_at: None, depletion: Depletion::Unavailable, statusline: false, last_known: false,
     }).collect()
 }
 
@@ -400,6 +410,7 @@ fn provider_view(state: &ProviderState, history: Option<&LiveHistory>, now: Date
     Provider {
         id: state.catalog.id.clone(), name: state.catalog.name.clone(), session, weekly,
         reset_at, depletion, statusline: is_claude_statusline(state),
+        last_known: claude_last_known(state),
     }
 }
 
@@ -437,7 +448,7 @@ impl LiveHistory {
             *self = Self::default();
             return;
         }
-        if state.error.is_some() { return; }
+        if state.error.is_some() || claude_last_known(state) { return; }
         let Some(account) = live_account(state) else { return; };
         let Some(at) = state.updated_at else { return; };
         let at = at.fixed_offset();
@@ -470,7 +481,7 @@ impl LiveHistory {
     }
 
     fn forecast(&self, state: &ProviderState, now: DateTime<Utc>) -> Depletion {
-        if state.error.is_some() || live_account(state) != Some(self.account.as_str()) {
+        if state.error.is_some() || claude_last_known(state) || live_account(state) != Some(self.account.as_str()) {
             return Depletion::Unavailable;
         }
         let (window, usage) = if let Some(usage) = visible_window(state, state.secondary.as_ref(), now) {
@@ -507,6 +518,10 @@ impl LiveHistory {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "claude_live_tests.rs"]
+mod claude_live_tests;
 
 #[cfg(test)]
 mod live_forecast_tests {
@@ -566,6 +581,28 @@ mod live_forecast_tests {
         state.primary.as_mut().unwrap().used = 0.01;
         history.observe(&state);
         assert!(matches!(history.forecast(&state, state.updated_at.unwrap()), Depletion::Collecting));
+    }
+
+    #[test]
+    fn claude_cache_is_labelled_excluded_from_forecasts_and_expires_on_reset() {
+        let now = Utc::now();
+        let mut state = provider("claude", "claude-local-1");
+        state.note = quotra_claude_source::fallback::CACHED_NOTE.into();
+        state.updated_at = Some(now - Duration::minutes(3));
+        state.primary = Some(WindowUsage { used: 0.18, resets_at: Some(now + Duration::minutes(5)) });
+        let mut history = LiveHistory::default();
+        history.observe(&state);
+        assert!(history.windows.is_empty());
+        assert!(has_visible_quota(&state, now));
+        let view = provider_view(&state, Some(&history), now, false);
+        assert!(view.last_known);
+        assert_eq!(percent_text(view.weekly), "82%");
+        assert_eq!(eta_text(&view), "—");
+        assert!(claude_status(&state).contains("마지막 측정값"));
+        assert!(!has_visible_quota(&state, now + Duration::minutes(5)));
+        state.fail(state.revision(), "Claude Code login missing".into(), true);
+        assert!(!has_visible_quota(&state, now));
+        assert!(claude_status(&state).contains("로그인"));
     }
 
     #[test]
@@ -796,7 +833,8 @@ impl DockApp {
             *self.layout.borrow_mut() = layout;
         }
         let description = self.state.borrow().providers.iter().map(|p| {
-            format!("{} 잔여량 {}", p.name, percent_text(p.remaining()))
+            let suffix = if p.last_known { " (마지막 측정값)" } else { "" };
+            format!("{} 잔여량 {}{suffix}", p.name, percent_text(p.remaining()))
         }).collect::<Vec<_>>().join(", ");
         set_accessible_name(&self.bar_canvas, &description);
         self.redraw_all();
@@ -975,6 +1013,37 @@ fn set_accessible_name(canvas: &Canvas, name: &str) {
 }
 
 fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() }
+
+// Only display fixed messages. Never echo a provider error, path or account.
+fn claude_status(provider: &ProviderState) -> &'static str {
+    if provider.linked && provider.error.is_none() && provider.updated_at.is_some() {
+        if claude_last_known(provider) {
+            return "최근 조회에 실패해 마지막 측정값을 표시합니다.\nClaude Code에서 새 응답을 받으면 다시 확인합니다.";
+        }
+        if is_claude_statusline(provider) {
+            return "Claude Code 상태줄에서 사용량을 받았습니다.";
+        }
+        return "Claude Code 로그인으로 사용량을 조회했습니다.";
+    }
+    match provider.error.as_deref().unwrap_or(&provider.note) {
+        "Claude Code login missing" | "Claude Code profile unavailable" =>
+            "Windows용 Claude Code에서 구독 계정으로 로그인하세요.\n웹 또는 데스크톱 앱 로그인만으로는 연결되지 않습니다.",
+        "Claude custom statusline" =>
+            "기존 상태줄 설정을 유지했습니다. 사용량 조회에 실패했습니다.\nClaude Code 로그인과 상태줄 연동을 확인하세요.",
+        "Claude statusline disabled" =>
+            "상태줄 자동 연결이 꺼져 있습니다. Claude Code 설정을 확인하세요.",
+        "Claude statusline setup unavailable" =>
+            "상태줄을 등록할 수 없습니다. Claude Code의 settings.json과 Quotra 설치 파일을 확인하세요.",
+        reason if reason.contains("refresh") || reason.contains("rejected") =>
+            "Claude Code 로그인을 갱신하세요. 필요하면 /login을 실행하세요.",
+        reason if reason.contains("rate limited") =>
+            "일시적으로 조회 요청이 제한되었습니다. 잠시 후 자동으로 재시도합니다.",
+        reason if reason.contains("network") => "네트워크 연결을 확인하세요. 잠시 후 자동으로 재시도합니다.",
+        reason if reason.contains("binding") || reason.contains("changed") =>
+            "Claude Code 로그인 변경을 감지했습니다. 다음 조회에서 다시 연결합니다.",
+        _ => "Claude Code 사용량을 기다리는 중입니다.\n지원되는 구독으로 Claude Code에서 첫 응답을 받은 후 확인하세요.",
+    }
+}
 
 fn startup_registration() -> quotra_app_services::startup::StartupRegistration<quotra_app_services::startup::WindowsRustStartupRegistry> {
     use quotra_app_services::startup::{StartupRegistration, WindowsRustStartupRegistry};
@@ -1215,6 +1284,17 @@ fn build(ui: &naui::Ui, options: Options, entries: Vec<CatalogEntry>) -> naui::R
                 let weak_shell = Rc::downgrade(&app);
                 let sender = ui.tasks().channel(move |event: ShellEvent| {
                     let Some(app) = weak_shell.upgrade() else { return; };
+                    if matches!(event, ShellEvent::TrayCommandRequested(TrayCommand::ClaudeStatus)) {
+                        let snapshot = app.borrow().coordinator.as_ref().map(|c| c.state());
+                        let message = snapshot.as_ref().and_then(|s| s.providers.iter()
+                            .find(|p| p.catalog.id == "claude")).map(claude_status)
+                            .unwrap_or("Claude 연결 상태를 확인할 수 없습니다.");
+                        unsafe {
+                            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
+                            MessageBoxW(std::ptr::null_mut(), wide(message).as_ptr(), wide("Quotra · Claude 연결 상태").as_ptr(), MB_ICONINFORMATION);
+                        }
+                        return;
+                    }
                     if matches!(event, ShellEvent::TrayCommandRequested(TrayCommand::ToggleRunAtStartup)) {
                         match toggle_startup() {
                             Ok(enabled) => {

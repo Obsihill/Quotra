@@ -9,6 +9,11 @@
 //! compare-and-replace. Do not treat it as a filesystem compare-and-swap.
 
 use chrono::{DateTime, Utc};
+mod login;
+#[cfg(windows)]
+mod registration;
+#[cfg(windows)]
+pub use registration::{bundled_bridge, Registration};
 #[cfg(test)]
 mod tests;
 use quotra_claude::{fingerprint, statusline, usage::Snapshot};
@@ -187,7 +192,7 @@ impl Bridge {
     }
 
     /// Publish a quota-only sample; input is private and is never logged.
-    /// A session is bound once to the first observed credential fingerprint.
+    /// Bind the session to the login, and each sample to the exact credential.
     pub fn collect(&self, input: &str, now: DateTime<Utc>) -> Result<(), Error> {
         self.collect_inner(input, now, || {})
     }
@@ -203,13 +208,17 @@ impl Bridge {
         ensure_dirs(&self.home, false)?;
         let credentials = self.home.join(".credentials.json");
         let initial = read_checked(&credentials, MAX_CREDENTIAL_BYTES)?.ok_or(Error::Io)?;
-        let (session, sample) = statusline::collect_sample(input, &initial.bytes, None, now)
+        let (session, mut sample) = statusline::collect_sample(input, &initial.bytes, None, now)
             .map_err(|_| Error::InvalidInput)?;
+        let fp = self.login_key(&initial.bytes)?;
+        let legacy = fingerprint(&initial.bytes);
+        if fp != legacy {
+            sample["login_fingerprint"] = json!(fp);
+        }
         let dir = self.home.join("quotra");
         ensure_dirs(&dir, true)?;
         let _lock = lock(&dir)?;
         let binding_path = dir.join(format!("session-{session}.txt"));
-        let fp = fingerprint(&initial.bytes);
         // create_new makes binding immutable even across independent processes.
         match create_private(&binding_path) {
             Ok(mut file) => {
@@ -219,7 +228,21 @@ impl Bridge {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(_) => return Err(Error::Io),
         }
-        let binding = read_checked(&binding_path, MAX_BINDING_BYTES)?.ok_or(Error::Changed)?;
+        let mut binding = read_checked(&binding_path, MAX_BINDING_BYTES)?.ok_or(Error::Changed)?;
+        // Upgrade a 0.1.8 session only while its original credentials still match.
+        if binding.bytes == legacy.as_bytes() && fp != legacy {
+            let tmp = Temp::write(&dir, "binding-", fp.as_bytes())?;
+            if !matches_original(&credentials, Some(&initial), MAX_CREDENTIAL_BYTES)?
+                || self.login_key(&initial.bytes)? != fp
+                || !matches_original(&binding_path, Some(&binding), MAX_BINDING_BYTES)?
+            {
+                return Err(Error::Changed);
+            }
+            // Windows requires releasing our file-identity handle before replacement.
+            drop(binding);
+            replace_sample(&tmp.path, &binding_path)?;
+            binding = read_checked(&binding_path, MAX_BINDING_BYTES)?.ok_or(Error::Changed)?;
+        }
         if binding.bytes != fp.as_bytes() {
             return Err(Error::Changed);
         }
@@ -236,6 +259,7 @@ impl Bridge {
         before_publish();
         ensure_dirs(&dir, false)?;
         if !matches_original(&credentials, Some(&initial), MAX_CREDENTIAL_BYTES)?
+            || self.login_key(&initial.bytes)? != fp
             || !matches_original(&binding_path, Some(&binding), MAX_BINDING_BYTES)?
         {
             return Err(Error::Changed);
@@ -248,6 +272,14 @@ impl Bridge {
     }
     /// Return only fresh, valid samples bound to the same credential file and bytes.
     pub fn read(&self, now: DateTime<Utc>) -> Result<Option<Snapshot>, Error> {
+        self.read_with_age(now, false)
+    }
+    /// For the widget's explicitly labelled last-known reading after a failed
+    /// refresh. Still check the exact credential, login and each reset time.
+    pub fn read_cached(&self, now: DateTime<Utc>) -> Result<Option<Snapshot>, Error> {
+        self.read_with_age(now, true)
+    }
+    fn read_with_age(&self, now: DateTime<Utc>, cached: bool) -> Result<Option<Snapshot>, Error> {
         ensure_dirs(&self.home, false)?;
         let dir = self.home.join("quotra");
         ensure_dirs(&dir, false)?;
@@ -263,9 +295,21 @@ impl Bridge {
         let Some(credentials) = read_checked(&credential_path, MAX_CREDENTIAL_BYTES)? else {
             return Ok(None);
         };
-        let parsed = std::str::from_utf8(&sample.bytes)
-            .ok()
-            .and_then(|s| statusline::read_sample(s, &credentials.bytes, now));
+        let Ok(data) = serde_json::from_slice::<Value>(&sample.bytes) else {
+            return Ok(None);
+        };
+        if let Some(key) = data.get("login_fingerprint") {
+            if key.as_str() != Some(self.login_key(&credentials.bytes)?.as_str()) {
+                return Ok(None);
+            }
+        }
+        let parsed = std::str::from_utf8(&sample.bytes).ok().and_then(|s| {
+            if cached {
+                statusline::read_cached_sample(s, &credentials.bytes, now)
+            } else {
+                statusline::read_sample(s, &credentials.bytes, now)
+            }
+        });
         if !matches_original(&credential_path, Some(&credentials), MAX_CREDENTIAL_BYTES)? {
             return Err(Error::Changed);
         }

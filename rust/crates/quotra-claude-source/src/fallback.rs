@@ -22,6 +22,7 @@ use std::{
 const BINDING_FAILED: &str = "Claude credential binding unavailable or changed";
 const CHANGED: &str = "Claude account changed; refresh login";
 pub const STATUSLINE_NOTE: &str = "Claude Code 상태줄에서 받은 한도";
+pub const CACHED_NOTE: &str = "Claude Code 상태줄의 마지막 측정값";
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +33,7 @@ enum BindingMode {
 
 enum Binding {
     Unbound,
-    Bound { digest: String, generation: Option<u64> },
+    Bound { digest: String, generation: Option<u64>, last_live: Option<i64> },
     Revoked,
 }
 
@@ -49,7 +50,7 @@ impl Binding {
     fn accept(&mut self, digest: String, mode: BindingMode) -> Result<Option<u64>, FetchError> {
         static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
         match self {
-            Self::Bound { digest: current, generation } if *current == digest => Ok(*generation),
+            Self::Bound { digest: current, generation, .. } if *current == digest => Ok(*generation),
             Self::Bound { .. } => {
                 self.invalidate(mode);
                 Err(binding_failed())
@@ -64,7 +65,7 @@ impl Binding {
                 } else {
                     None
                 };
-                *self = Self::Bound { digest, generation };
+                *self = Self::Bound { digest, generation, last_live: None };
                 Ok(generation)
             }
         }
@@ -290,10 +291,11 @@ fn statusline_sample(
     clock: &dyn Fn() -> i64,
     binding: &Mutex<Binding>,
     mode: BindingMode,
+    allow_cache: bool,
 ) -> Result<Option<ProviderSnapshot>, FetchError> {
     let bridge = Bridge::new(home, "quotra-read-only").map_err(|_| binding_failed())?;
     let now = instant(clock()).ok_or_else(binding_failed)?;
-    let sample = bridge.read(now);
+    let sample = if allow_cache { bridge.read_cached(now) } else { bridge.read(now) };
     if !unchanged(home, before) {
         return Err(revoke(binding, mode));
     }
@@ -303,9 +305,10 @@ fn statusline_sample(
         Err(_) => return Err(revoke(binding, mode)),
     };
     let now = instant(clock()).ok_or_else(binding_failed)?;
-    Ok(sample.filter(|value| fresh(value, now)).map(|mut value| {
+    Ok(sample.filter(|value| allow_cache || fresh(value, now)).map(|mut value| {
         value.note = Some(match mode {
             BindingMode::Pinned => "Claude 상태줄에서 받은 한도 · OAuth 조회 실패",
+            BindingMode::FollowLogin if !fresh(&value, now) => CACHED_NOTE,
             BindingMode::FollowLogin => STATUSLINE_NOTE,
         }.into());
         snapshot(value)
@@ -356,18 +359,36 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
                         }
                     }
                     let before = initial(&home).map_err(|_| revoke(&binding, mode))?;
+                    let login = || match mode {
+                        BindingMode::Pinned => Ok(quotra_claude::fingerprint(&before.bytes)),
+                        BindingMode::FollowLogin => Bridge::new(&home, "quotra-read-only")
+                            .and_then(|b| b.login_key(&before.bytes))
+                            .map_err(|_| revoke(&binding, mode)),
+                    };
+                    let key = login()?;
                     let generation = binding.lock().map_err(|_| binding_failed())?
-                        .accept(quotra_claude::fingerprint(&before.bytes), mode)?;
+                        .accept(key.clone(), mode)?;
+                    let publish = |value: ProviderSnapshot| {
+                        if login()? != key || !unchanged(&home, &before) {
+                            return Err(revoke(&binding, mode));
+                        }
+                        if mode == BindingMode::FollowLogin && value.note.as_deref() != Some(CACHED_NOTE) {
+                            if let Binding::Bound { last_live, .. } = &mut *binding.lock().map_err(|_| binding_failed())? {
+                                *last_live = Some(value.captured_at.map_or_else(|| clock(), |at| at.timestamp()));
+                            }
+                        }
+                        Ok(assign_history(value, generation))
+                    };
                     if worker_cancel() {
                         return Err(FetchError::Failed(CANCELLED.into()));
                     }
                     if mode == BindingMode::FollowLogin {
-                        let sample = statusline_sample(&home, &before, &*clock, &binding, mode)?;
+                        let sample = statusline_sample(&home, &before, &*clock, &binding, mode, false)?;
                         if worker_cancel() {
                             return Err(FetchError::Failed(CANCELLED.into()));
                         }
                         if let Some(value) = sample {
-                            return Ok(assign_history(value, generation));
+                            return publish(value);
                         }
                     }
                     let oauth_result = oauth.run(worker_cancel.clone());
@@ -382,7 +403,7 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
                         return Err(FetchError::Failed(CANCELLED.into()));
                     }
                     match oauth_result {
-                        Ok(value) => Ok(assign_history(value, generation)),
+                        Ok(value) => publish(value),
                         Err(err) => {
                             // Never turn cancellation, a still-running operation, or a
                             // detected switch into a success, even if a sample exists.
@@ -390,8 +411,22 @@ impl<T: UsageTransport + Send + 'static> StatuslineFallbackSource<T> {
                             {
                                 return Err(err);
                             }
-                            statusline_sample(&home, &before, &*clock, &binding, mode)?
-                                .map(|value| assign_history(value, generation)).ok_or(err)
+                            let cached = mode == BindingMode::FollowLogin && matches!(err, FetchError::Failed(_));
+                            match statusline_sample(&home, &before, &*clock, &binding, mode, cached)? {
+                                Some(value) => {
+                                    // A stale sample on disk must never replace a newer
+                                    // successful lookup already shown by the widget.
+                                    if value.note.as_deref() == Some(CACHED_NOTE) {
+                                        if let Binding::Bound { last_live: Some(last), .. } = &*binding.lock().map_err(|_| binding_failed())? {
+                                            if value.captured_at.is_none_or(|at| at.timestamp() < *last) {
+                                                return Err(err);
+                                            }
+                                        }
+                                    }
+                                    publish(value)
+                                }
+                                None => Err(err),
+                            }
                         }
                     }
                 })();

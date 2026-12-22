@@ -349,6 +349,12 @@ struct SystemClaudeSource {
     active: std::sync::Mutex<Option<(PathBuf, StatuslineFallbackSource<HttpsUsageTransport>)>>,
 }
 
+fn register_claude(home: &std::path::Path) -> Result<quotra_statusline::Registration, quotra_statusline::Error> {
+    let exe = std::env::current_exe().map_err(|_| quotra_statusline::Error::Io)?;
+    let app = exe.parent().ok_or(quotra_statusline::Error::UnsafePath)?;
+    quotra_statusline::bundled_bridge(home, app)?.register_if_signed_in()
+}
+
 impl UsageSource for SystemClaudeSource {
     fn fetch(&self, cancel: &CancellationToken) -> Result<quotra_providers::ProviderSnapshot, FetchError> {
         let mut active = self.active.lock().map_err(|_| FetchError::Failed("Claude source unavailable".into()))?;
@@ -357,15 +363,33 @@ impl UsageSource for SystemClaudeSource {
             *active = None;
             return Err(FetchError::NotConnected("Claude Code profile unavailable".into()));
         };
-        if let Some((current, source)) = active.as_ref() {
-            if *current == home { return source.fetch(cancel); }
+        if active.as_ref().is_some_and(|(current, _)| *current != home) {
             *active = None;
             return Err(FetchError::NotConnected("Claude Code profile changed".into()));
         }
-        let source = StatuslineFallbackSource::for_widget(home.clone())?;
-        let result = source.fetch(cancel);
-        *active = Some((home, source));
-        result
+        if cancel.is_cancelled() { return Err(FetchError::Failed("Cancelled".into())); }
+        // Discovery runs on the live worker, including after a late login.
+        // A custom or unavailable status line never blocks read-only usage.
+        let registration = register_claude(&home);
+        if active.is_none() {
+            let source = StatuslineFallbackSource::for_widget(home.clone())?;
+            *active = Some((home, source));
+        }
+        let (_, source) = active.as_ref().unwrap();
+        source.fetch(cancel).map_err(|err| {
+            use quotra_statusline::Registration;
+            let reason = match registration {
+                Ok(Registration::NoLogin) => "Claude Code login missing",
+                Ok(Registration::Custom) => "Claude custom statusline",
+                Ok(Registration::Disabled) => "Claude statusline disabled",
+                Err(_) => "Claude statusline setup unavailable",
+                Ok(Registration::Ready) => return err,
+            };
+            match err {
+                FetchError::NotConnected(_) => FetchError::NotConnected(reason.into()),
+                FetchError::Failed(_) => FetchError::Failed(reason.into()),
+            }
+        })
     }
 }
 struct FakeClaudeCredentials;

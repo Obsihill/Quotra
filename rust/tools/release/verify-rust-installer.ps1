@@ -19,9 +19,14 @@ function Invoke-CheckedProcess([string]$File, [string[]]$Arguments, [int]$Second
 function Test-InstalledClaudeCollector {
     $claudeProfile = Join-Path $target 'synthetic-claude-home'
     New-Item -ItemType Directory -Path $claudeProfile | Out-Null
-    Set-Content -LiteralPath (Join-Path $claudeProfile '.credentials.json') -Value '{"claudeAiOauth":{"accessToken":"synthetic-only"}}' -Encoding ascii
+    $usagePath = Join-Path $claudeProfile 'quotra/statusline-usage.json'
     $reset = [DateTimeOffset]::UtcNow.AddHours(1).ToUnixTimeSeconds()
-    $payload = @{ session_id = 'installer-smoke'; rate_limits = @{ five_hour = @{ used_percentage = 23.5; resets_at = $reset } } } | ConvertTo-Json -Compress -Depth 5
+    $oauth = [ordered]@{ accessToken = 'synthetic-only'; expiresAt = $reset * 1000 }
+    function Write-ClaudeCredentials {
+        $json = @{ claudeAiOauth = $oauth } | ConvertTo-Json -Compress
+        Set-Content -LiteralPath (Join-Path $claudeProfile '.credentials.json') -Value $json -Encoding ascii
+    }
+
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $start.UseShellExecute = $false
@@ -30,18 +35,38 @@ function Test-InstalledClaudeCollector {
     foreach ($arg in @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', (Join-Path $target 'claude-statusline.ps1'), '-ClaudeHome', $claudeProfile)) {
         $start.ArgumentList.Add($arg)
     }
-    $collector = [Diagnostics.Process]::Start($start)
-    try {
-        $collector.StandardInput.WriteLine($payload)
-        $collector.StandardInput.Close()
-        if (-not $collector.WaitForExit(30000)) { $collector.Kill($true); throw 'Claude statusline collector timed out.' }
-        if ($collector.ExitCode -ne 0) { throw "Claude statusline collector exited with code $($collector.ExitCode)." }
-    } finally { $collector.Dispose() }
-    $sample = Get-Content -LiteralPath (Join-Path $claudeProfile 'quotra/statusline-usage.json') -Raw | ConvertFrom-Json
-    if ($sample.five_hour.used_percentage -ne 23.5 -or $sample.five_hour.resets_at -ne $reset) {
-        throw 'Installed Claude statusline collector did not record the expected quota.'
+    function Test-ClaudeSample([string]$Session, [double]$Used, [switch]$ExpectUnchanged) {
+        if ($ExpectUnchanged) { $before = Get-Content -LiteralPath $usagePath -Raw }
+        $payload = @{ session_id = $Session; rate_limits = @{ five_hour = @{ used_percentage = $Used; resets_at = $reset } } } | ConvertTo-Json -Compress -Depth 5
+        $collector = [Diagnostics.Process]::Start($start)
+        try {
+            $collector.StandardInput.WriteLine($payload)
+            $collector.StandardInput.Close()
+            if (-not $collector.WaitForExit(30000)) { $collector.Kill($true); throw 'Claude statusline collector timed out.' }
+            if ($collector.ExitCode -ne 0) { throw "Claude statusline collector exited with code $($collector.ExitCode)." }
+        } finally { $collector.Dispose() }
+        $raw = Get-Content -LiteralPath $usagePath -Raw
+        if ($ExpectUnchanged) {
+            if ($raw -cne $before) { throw 'Claude statusline collector overwrote the quota after an unlinked token change.' }
+            return
+        }
+        $sample = $raw | ConvertFrom-Json
+        if ($sample.five_hour.used_percentage -ne $Used -or $sample.five_hour.resets_at -ne $reset) {
+            throw "Installed Claude statusline collector did not record $Used% for $Session."
+        }
     }
-    Write-Output 'Installed Claude statusline collector passed with a synthetic quota.'
+
+    Write-ClaudeCredentials
+    Test-ClaudeSample 'installer-smoke' 23.5
+    Test-ClaudeSample 'installer-smoke' 24.5
+    $oauth.expiresAt += 3600000
+    Write-ClaudeCredentials
+    Test-ClaudeSample 'installer-smoke' 25.5
+    $oauth.accessToken = 'synthetic-other'
+    Write-ClaudeCredentials
+    Test-ClaudeSample 'installer-smoke' 26.5 -ExpectUnchanged
+    Test-ClaudeSample 'installer-new' 27.5
+    Write-Output 'Installed Claude statusline collector passed with synthetic quotas.'
 }
 
 $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"")

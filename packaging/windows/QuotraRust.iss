@@ -43,6 +43,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 [Run]
 Filename: "{app}\quotra-widget.exe"; Description: "Launch Quotra"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{app}\quotra-statusline-cli.exe"; Parameters: "remove-auto"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "QuotraRemoveClaudeStatusLine"
+
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "quotra-widget"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "chrono",
  "naui",
@@ -1814,6 +1814,7 @@ dependencies = [
  "quotra-providers",
  "quotra-runtime",
  "quotra-shell",
+ "quotra-statusline",
  "quotra-window",
  "serde_json",
  "windows 0.62.2",

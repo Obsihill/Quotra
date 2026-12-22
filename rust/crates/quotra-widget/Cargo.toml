@@ -1,6 +1,6 @@
 [package]
 name = "quotra-widget"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 publish = false
 
@@ -24,6 +24,7 @@ quotra-provider-sources = { path = "../quotra-provider-sources" }
 quotra-runtime = { path = "../quotra-runtime" }
 quotra-window = { path = "../quotra-window" }
 quotra-shell = { path = "../quotra-shell" }
+quotra-statusline = { path = "../quotra-statusline" }
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]

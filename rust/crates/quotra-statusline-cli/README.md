@@ -1,33 +1,20 @@
 # quotra-statusline-cli
 
 CLI adapter for the `quotra-statusline` bridge. The Windows Quotra installer
-includes this helper and `claude-statusline.ps1`. Claude Code uses them after
-the user configures its status line. The collector reads `.credentials.json`
+includes this helper and `claude-statusline.ps1`. The widget registers them
+for signed-in profiles with no status line. The collector reads `.credentials.json`
 to bind observations and writes quota data and session bindings. Tests use
 disposable local Claude homes and simulated input.
 
-## Comparison with original
-
-At C# revision `814159d5bcfa8dcd9de1b0733b8f501fb5d5dc68`,
-`Quotra.WinUI/Log.cs` handles `--claude-statusline` during module initialization,
-before boot logging or WinUI, reads stdin to EOF, calls
-`ClaudeStatusLineBridge.Collect`, and exits. The collector obtains the configured
-Claude home, binds a valid `session_id` to a SHA-256 credential fingerprint,
-retains only numeric `five_hour`/`seven_day` usage and reset fields, timestamp and
-fingerprint in its sample, then prints model and percentage fields. Install and
-remove modify `settings.json` only for the managed command.
-
-This CLI reuses the Rust bridge for these operations, but is not a complete or
-differentially verified port: its path and subcommand must be explicit, it does
-not discover Claude's config directory, rejects input over 1 MiB or invalid UTF-8,
-limits display to 512 UTF-8 bytes and replaces terminal/bidirectional controls,
-and reports generic errors. Collection failure does not suppress a valid display
-line, unlike C#'s encompassing exception handler. Rust/JSON number handling,
-rounding and formatting may differ from .NET and its locale; malformed inputs,
-null settings, duplicate keys, link and ACL handling also differ. No direct C#
-differential test or real Claude invocation has been performed.
+The helper accepts one JSON document on stdin, up to 1 MiB of UTF-8, and
+prints a sanitized display line of up to 512 bytes. Only quota fields, capture
+time and local fingerprints enter the sample. Collection failures leave the
+display line available and produce a generic warning on stderr.
 
 ## Explicit interface
+
+* `quotra-statusline-cli remove-auto` — on Windows, clean up the matching
+  auto-registered command when uninstalling Quotra.
 
 * `quotra-statusline-cli display` — read one JSON document from stdin, print the
   model and optional percentage fields; no filesystem access.

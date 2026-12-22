@@ -1,4 +1,4 @@
-//! An explicitly invoked stdio adapter; never discovers a home or logs input.
+//! Stdio adapter. Only default-profile commands perform home discovery.
 use chrono::Utc;
 use quotra_claude::credential_file::{CredentialPathProvider, SystemPaths};
 use quotra_statusline::{display_line, Bridge, MAX_INPUT_BYTES};
@@ -54,6 +54,16 @@ fn run(args: Vec<OsString>) -> i32 {
     // Rigid syntax avoids silently selecting a default home or command.
     let action = args.first().and_then(|s| s.to_str()).unwrap_or("");
     match action {
+        #[cfg(windows)]
+        "remove-auto" if args.len() == 1 => {
+            let Ok(path) = SystemPaths.credential_path() else { return 4; };
+            let Ok(exe) = std::env::current_exe() else { return 4; };
+            let (Some(home), Some(app)) = (path.parent(), exe.parent()) else { return 4; };
+            match quotra_statusline::bundled_bridge(home, app).and_then(|b| b.remove_auto()) {
+                Ok(_) => 0,
+                Err(_) => 4,
+            }
+        }
         "display" if args.len() == 1 => render(None),
         "collect" if args.len() == 3 && args[1] == "--home" => {
             collect(PathBuf::from(&args[2]))

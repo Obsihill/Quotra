@@ -14,6 +14,7 @@ pub enum TrayCommand {
     ProviderSettings = 2,
     Exit = 3,
     ToggleRunAtStartup = 4,
+    ClaudeStatus = 5,
 }
 
 impl TryFrom<u32> for TrayCommand {
@@ -24,6 +25,7 @@ impl TryFrom<u32> for TrayCommand {
             2 => Ok(Self::ProviderSettings),
             3 => Ok(Self::Exit),
             4 => Ok(Self::ToggleRunAtStartup),
+            5 => Ok(Self::ClaudeStatus),
             _ => Err(()),
         }
     }
@@ -83,6 +85,7 @@ mod tests {
             Ok(TrayCommand::ToggleRunAtStartup)
         );
         assert_eq!(TrayCommand::try_from(0), Err(()));
-        assert_eq!(TrayCommand::try_from(5), Err(()));
+        assert_eq!(TrayCommand::try_from(5), Ok(TrayCommand::ClaudeStatus));
+        assert_eq!(TrayCommand::try_from(6), Err(()));
     }
 }

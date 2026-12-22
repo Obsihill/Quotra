@@ -61,6 +61,113 @@ mod cases {
         fs::write(s.credentials(), b"synthetic-test-login-A").unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn auto_registration_waits_for_login_preserves_custom_settings_and_respects_removal() {
+        let s = Scratch::new();
+        let bridge = s.bridge();
+        assert_eq!(bridge.register_if_signed_in(), Ok(Registration::NoLogin));
+        assert!(!s.home().exists());
+        s.make_home();
+        fs::write(s.credentials(), r#"{"claudeAiOauth":{"accessToken":"fake"}}"#).unwrap();
+        for (settings, result) in [
+            (r#"{"statusLine":{"command":"my-line"}}"#, Ok(Registration::Custom)),
+            (r#"{"disableAllHooks":true}"#, Ok(Registration::Disabled)),
+            ("{", Err(Error::InvalidSettings)),
+        ] {
+            fs::write(s.settings(), settings).unwrap();
+            assert_eq!(bridge.register_if_signed_in(), result);
+            assert_eq!(fs::read_to_string(s.settings()).unwrap(), settings);
+        }
+        let original = r#"{"keep":123456789012345678901234}"#;
+        fs::write(s.settings(), original).unwrap();
+        assert_eq!(bridge.register_if_signed_in(), Ok(Registration::Ready));
+        assert!(bridge.is_installed().unwrap());
+        let installed = fs::read_to_string(s.settings()).unwrap();
+        assert!(installed.contains("123456789012345678901234"));
+        assert_eq!(bridge.register_if_signed_in(), Ok(Registration::Ready));
+        assert_eq!(fs::read_to_string(s.settings()).unwrap(), installed);
+        fs::write(s.settings(), original).unwrap();
+        assert_eq!(bridge.register_if_signed_in(), Ok(Registration::Disabled));
+        assert_eq!(fs::read_to_string(s.settings()).unwrap(), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_cleans_up_only_the_bundled_auto_registration() {
+        let s = Scratch::new();
+        s.make_home();
+        fs::write(s.credentials(), r#"{"claudeAiOauth":{"accessToken":"fake"}}"#).unwrap();
+        let app = s.0.join("Quotra Test");
+        fs::create_dir(&app).unwrap();
+        assert!(bundled_bridge(&s.home(), &app).is_err());
+        fs::write(app.join("claude-statusline.ps1"), "").unwrap();
+        fs::write(app.join("quotra-statusline-cli.exe"), "").unwrap();
+        let b = bundled_bridge(&s.home(), &app).unwrap();
+        assert!(b.command.ends_with("\"") && b.command.contains("Quotra Test/claude-statusline.ps1"));
+        assert_eq!(b.register_if_signed_in(), Ok(Registration::Ready));
+        assert_eq!(b.remove_auto(), Ok(Change::Updated));
+        assert!(!b.is_installed().unwrap());
+        b.install().unwrap();
+        assert_eq!(b.remove_auto(), Ok(Change::Unchanged));
+        assert!(b.is_installed().unwrap());
+        b.remove().unwrap();
+        assert_eq!(b.register_if_signed_in(), Ok(Registration::Ready));
+        fs::write(s.settings(), r#"{"statusLine":{"command":"custom"}}"#).unwrap();
+        assert_eq!(b.remove_auto(), Ok(Change::Unchanged));
+        assert!(fs::read_to_string(s.settings()).unwrap().contains("custom"));
+    }
+
+    #[test]
+    fn existing_session_survives_expiry_change_but_not_an_unknown_login() {
+        let s = Scratch::new();
+        s.make_home();
+        let b = s.bridge();
+        let login = r#"{"claudeAiOauth":{"accessToken":"first","expiresAt":123456}}"#;
+        fs::write(s.credentials(), login).unwrap();
+        let dir = s.home().join("quotra");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("session-session.txt"), fingerprint(login.as_bytes())).unwrap();
+        let line = input("session");
+        b.collect(&line, now()).unwrap();
+        fs::write(s.credentials(), login.replace("123456", "234567")).unwrap();
+        assert!(b.read(now()).unwrap().is_none());
+        b.collect(&line, now()).unwrap();
+        assert!(b.read(now()).unwrap().is_some());
+        fs::write(s.credentials(), login.replace("first", "other")).unwrap();
+        assert_eq!(b.collect(&line, now()), Err(Error::Changed));
+        assert!(b.read_cached(now()).unwrap().is_none());
+    }
+
+    #[test]
+    fn default_account_and_org_survive_token_rotation_but_isolate_other_logins() {
+        let s = Scratch::new();
+        let home = s.0.join(".claude");
+        fs::create_dir(&home).unwrap();
+        let b = Bridge::new(&home, "test").unwrap();
+        let config = s.0.join(".claude.json");
+        let account = "5ce221e9-b7f9-4403-b7ed-a92d45da649e";
+        let org = "c8a631a1-0103-4365-8052-b790ffe73acd";
+        let owner = json!({"oauthAccount": {"accountUuid": account, "organizationUuid": org}}).to_string();
+        fs::write(&config, &owner).unwrap();
+        let credentials = home.join(".credentials.json");
+        for token in ["first", "second"] {
+            fs::write(&credentials, json!({"claudeAiOauth":{"accessToken":token}}).to_string()).unwrap();
+            assert!(b.read(now()).unwrap().is_none());
+            b.collect(&input("same"), now()).unwrap();
+            assert!(b.read(now()).unwrap().is_some());
+        }
+        let stored = fs::read_to_string(home.join("quotra/statusline-usage.json")).unwrap();
+        assert!(!stored.contains(account) && !stored.contains(org) && !stored.contains("second"));
+        for id in [org, account] {
+            fs::write(&config, owner.replace(id, &uuid::Uuid::new_v4().to_string())).unwrap();
+            assert!(b.read_cached(now()).unwrap().is_none());
+            assert_eq!(b.collect(&input("same"), now()), Err(Error::Changed));
+        }
+        b.collect(&input("other"), now()).unwrap();
+        assert!(b.read(now()).unwrap().is_some());
+    }
+
     #[test]
     #[cfg(windows)]
     fn install_existing_preserves_other_fields_and_remove_is_idempotent() {

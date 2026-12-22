@@ -4,6 +4,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Map, Value};
 
 pub const MAX_SAMPLE_AGE: chrono::Duration = chrono::Duration::minutes(2);
+pub const MAX_CACHE_AGE: chrono::Duration = chrono::Duration::days(7);
 
 /// Render the model name and rate limits printed by the native statusline
 /// collector. The input may contain private data and must never be logged.
@@ -61,12 +62,19 @@ pub fn collect_sample(input: &str, credential_bytes: &[u8], session_binding: Opt
 /// Reject stale, future, mismatched, oversized, malformed or expired samples.
 /// Caller should fingerprint the credentials again after reading this snapshot.
 pub fn read_sample(input: &str, credential_bytes: &[u8], now: DateTime<Utc>) -> Option<Snapshot> {
+    read_with_age(input, credential_bytes, now, MAX_SAMPLE_AGE)
+}
+/// Historical display only. A reset window must never survive its reset.
+pub fn read_cached_sample(input: &str, credential_bytes: &[u8], now: DateTime<Utc>) -> Option<Snapshot> {
+    read_with_age(input, credential_bytes, now, MAX_CACHE_AGE)
+}
+fn read_with_age(input: &str, credential_bytes: &[u8], now: DateTime<Utc>, age: chrono::Duration) -> Option<Snapshot> {
     if input.len() > 16_384 { return None; }
     let root: Value = serde_json::from_str(input).ok()?;
     let fp = fingerprint(credential_bytes);
     if root.get("credential_fingerprint")?.as_str()? != fp { return None; }
     let captured = DateTime::parse_from_rfc3339(root.get("captured_at")?.as_str()?).ok()?.with_timezone(&Utc);
-    if captured > now + chrono::Duration::seconds(5) || now.signed_duration_since(captured) > MAX_SAMPLE_AGE { return None; }
+    if captured > now + chrono::Duration::seconds(5) || now.signed_duration_since(captured) > age { return None; }
     let mut normalized = Map::new();
     for name in ["five_hour", "seven_day"] {
         let Some((percent, reset)) = root.get(name).and_then(|window| window_values(window, now)) else { continue };

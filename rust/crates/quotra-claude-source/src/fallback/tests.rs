@@ -160,6 +160,57 @@ fn widget_reads_claude_code_statusline_and_rotates_the_history_after_a_login_cha
 }
 
 #[test]
+fn widget_token_rotation_preserves_history_and_new_quota_without_a_network_call() {
+    let home = Home::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = StatuslineFallbackSource::build(
+        home.0.clone(), Fake { status: 403, calls: calls.clone(), change: None },
+        || NOW, BindingMode::FollowLogin,
+    ).unwrap();
+    let bridge = Bridge::new(&home.0, "test").unwrap();
+    let owner = json!({"oauthAccount":{
+        "accountUuid": "e04ed646-3641-4006-92af-52692dfb30a1",
+        "organizationUuid": "dd284148-d9ba-47a4-bb5b-8587a9dbea7f"
+    }});
+    fs::write(home.0.join(".claude.json"), owner.to_string()).unwrap();
+    let mut history = None;
+    for (token, pct) in [("synthetic-a", 17), ("synthetic-b", 18)] {
+        home.credential(token, NOW + 3600);
+        bridge.collect(&json!({"session_id":"same","rate_limits":{
+            "five_hour":{"used_percentage":pct,"resets_at":NOW+3600}
+        }}).to_string(), instant(NOW).unwrap()).unwrap();
+        let result = run(&source).unwrap();
+        assert_eq!(result.primary.unwrap().used, pct as f64 / 100.);
+        if history.is_some() { assert_eq!(result.history_key, history); }
+        history = result.history_key;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn widget_only_displays_cached_data_after_failure_until_each_reset() {
+    let home = Home::new();
+    home.sample(NOW - 180, NOW - 30, NOW + 60);
+    let fake = |status| StatuslineFallbackSource::build(
+        home.0.clone(), Fake { status, calls: Arc::new(AtomicUsize::new(0)), change: None },
+        || NOW, BindingMode::FollowLogin,
+    ).unwrap();
+    assert_eq!(run(&fake(200)).unwrap().primary.unwrap().used, 0.42);
+    let changing = fake(200);
+    run(&changing).unwrap();
+    changing.oauth.state.lock().unwrap().transport.status = 403;
+    assert!(matches!(run(&changing), Err(FetchError::Failed(_))));
+    let cached = run(&fake(403)).unwrap();
+    assert_eq!(cached.note.as_deref(), Some(CACHED_NOTE));
+    assert_eq!(cached.captured_at, instant(NOW - 180));
+    assert_eq!(cached.primary.unwrap().used, 0.6);
+    assert!(cached.secondary.is_none());
+    assert!(matches!(run(&fake(401)), Err(FetchError::NotConnected(_))));
+    home.sample(NOW - 180, NOW - 5, NOW);
+    assert!(run(&fake(403)).is_err());
+}
+
+#[test]
 fn oauth_priority_and_statusline_fallback_preserve_times_and_never_write() {
     let home = Home::new();
     let entries = home.entries();
