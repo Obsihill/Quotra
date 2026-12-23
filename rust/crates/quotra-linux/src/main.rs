@@ -179,7 +179,7 @@ fn battery(value: Rc<Cell<Option<f64>>>, dark: Rc<Cell<bool>>) -> DrawingArea {
 fn connection_help(id: &str) -> Option<&'static str> {
     match id {
         "codex" => Some("Codex의 ChatGPT 로그인을 제공자 도구에서 설정하세요. CODEX_HOME을 절대 경로로 지정해도 HOME이 설정되어 있어야 합니다. 상대 CODEX_HOME은 현재 작업 디렉터리가 아닌 HOME을 기준으로 해석합니다. 설정이 없거나 비어 있으면 HOME의 .codex를 사용합니다. Linux 백엔드는 해당 디렉터리의 auth.json만 읽습니다. access token과 account ID가 필요하며 auth_mode가 있으면 chatgpt여야 합니다.\n\n키링 전용 또는 app-server 전용 로그인은 지원하지 않습니다. 파일이 없거나 읽을 수 없고, 형식이 잘못되었거나 지원되지 않으면 조회할 수 없습니다. 로그인 방법은 제공자의 공식 문서를 확인하세요."),
-        "claude" => Some("Claude Code 로그인을 제공자 도구에서 설정하세요. CLAUDE_CONFIG_DIR을 절대 경로로 지정해도 HOME이 절대 경로로 설정되어 있어야 합니다. 상대 CLAUDE_CONFIG_DIR은 현재 작업 디렉터리가 아닌 HOME을 기준으로 해석합니다. Linux 백엔드는 CLAUDE_CONFIG_DIR(비어 있으면 HOME의 .claude)의 .credentials.json에서 발견한 OAuth 자격 증명만 사용합니다. 지정한 디렉터리가 없거나 잘못되면 기본 경로로 대체하지 않습니다.\n\n만료, 거부 또는 권한 범위 부족 시 사용량을 표시할 수 없습니다. Quotra는 토큰을 갱신하지 않습니다. 로그인 방법은 제공자의 공식 문서를 확인하세요.\n\nstatusline 표본이나 CLI/데스크톱 대체 조회는 사용하지 않습니다. 파일 일치는 표본의 생산 세션이나 계정을 증명하지 못합니다."),
+        "claude" => Some("Claude Desktop의 최근 30분 내 사용량 기록을 우선 표시합니다. Desktop에서 설정 → 사용량을 열면 갱신에 도움이 됩니다. 기록에는 초기화 시각이 없습니다.\n\n기록을 사용할 수 없으면 Claude Code OAuth로 조회합니다. HOME이 절대 경로여야 하며 CLAUDE_CONFIG_DIR이 없으면 ~/.claude/.credentials.json을 사용합니다. 상대 경로는 현재 작업 디렉터리가 아닌 HOME 기준입니다.\n\nstatusline은 읽지 않습니다. 로컬 기록은 현재 계정과의 일치를 증명하지 못합니다."),
         "commandcode" => Some("데스크톱 D-Bus 세션에서 이미 실행 중이고 잠금 해제된 Secret Service가 필요합니다. DH 암호화 세션을 지원해야 하며 Quotra는 서비스를 시작하거나 잠금을 해제하지 않습니다. /usr/bin/python3, PyGObject와 libsecret GI도 필요합니다 (Ubuntu: python3-gi, gir1.2-secret-1).\n\n암호 관리자에서 속성 application=quotra-linux, provider=commandcode인 항목 하나를 만들고 비밀 값에 API 키를 입력하세요. 중복 항목은 제거해야 합니다. 또는 터미널에서 아래 오픈소스 secret-tool을 실행하고 대화형 프롬프트에만 키를 입력하세요.\n\nsecret-tool store --label='Quotra Command Code' application quotra-linux provider commandcode\n\n키를 명령 인자나 로그에 넣지 마세요. 변경 후 새로고침하세요."),
         "opencode-go" => Some("데스크톱 D-Bus 세션에서 이미 실행 중이고 잠금 해제된 Secret Service가 필요합니다. DH 암호화 세션을 지원해야 하며 Quotra는 서비스를 시작하거나 잠금을 해제하지 않습니다. /usr/bin/python3, PyGObject와 libsecret GI도 필요합니다 (Ubuntu: python3-gi, gir1.2-secret-1).\n\n암호 관리자에서 속성 application=quotra-linux, provider=opencode-go인 항목 하나를 만들고 비밀 값에 API 키를 입력하세요. 중복 항목은 제거해야 합니다. 또는 터미널에서 아래 오픈소스 secret-tool을 실행하고 대화형 프롬프트에만 키를 입력하세요.\n\nsecret-tool store --label='Quotra OpenCode Go' application quotra-linux provider opencode-go\n\n키를 명령 인자나 로그에 넣지 마세요. 변경 후 새로고침하세요."),
         _ => None,
@@ -198,6 +198,7 @@ fn help_status(status: &str, demo: bool) -> &'static str {
         "조회 중 또는 값 만료" => "상태: 조회 중 또는 값 만료",
         "조회 중" => "상태: 조회 중",
         "연결됨" => "상태: 연결됨",
+        _ if status.starts_with("Desktop · ") => "상태: Claude Desktop 기록",
         _ => "상태: 알 수 없음",
     }
 }

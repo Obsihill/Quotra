@@ -764,3 +764,42 @@ fn missing_file_after_successful_http_is_not_claimed_as_an_account_change() {
     assert_eq!(&*fake.bearers.lock().unwrap(), &["synthetic-a", "synthetic-a"]);
     backend.shutdown();
 }
+
+#[test]
+fn desktop_precedes_oauth_and_stale_history_falls_back() {
+    let home = Scratch::new();
+    home.credential("synthetic-b");
+    let path = home.0.join("plan-usage-history.json");
+    let auth = home.0.join(".credentials.json");
+    let fake = Fake::new(vec![Reply::Ok]);
+    let client = fake.clone();
+    let source = Arc::new(BoundClaude::spawn_with_desktop(Some(path.clone()), Box::new(move |state| {
+        let discover: Discover = Arc::new(move || Ok(auth.clone()));
+        Ok(Box::new(ClaudeSource::with_clock(
+            MonitoredCredentials::new(discover, state), client, || NOW,
+        )))
+    })).unwrap());
+    let mut c = coordinator(source.clone());
+    let events = c.subscribe();
+    let write = |t:i64| fs::write(&path, serde_json::json!({"version":2,"samples":[
+        {"t":t,"org":"12345678-1234-1234-1234-123456789abc","u":{"fh":17,"sd":38}}
+    ]}).to_string()).unwrap();
+    let time = chrono::Utc::now().timestamp_millis() - 60000;
+    write(time);
+    let first = refresh(&c, &events);
+    let state = &first.providers[0];
+    assert!(state.note.starts_with("quotra-desktop-observation-"));
+    assert_eq!(state.updated_at.unwrap().timestamp_millis(), time);
+    assert_eq!(state.secondary.as_ref().unwrap().used, 0.17);
+    assert!(fake.bearers.lock().unwrap().is_empty());
+    write(time - 1800000);
+    let fallback = refresh(&c, &events);
+    assert_eq!(fallback.providers[0].primary.as_ref().unwrap().used, 0.42);
+    assert_eq!(fake.bearers.lock().unwrap().len(), 1);
+    assert!(!source.visible(&state.note));
+    write(time);
+    let again = refresh(&c, &events);
+    assert!(again.providers[0].note.starts_with("quotra-desktop-observation-"));
+    assert_eq!(fake.bearers.lock().unwrap().len(), 1);
+    c.shutdown();
+}

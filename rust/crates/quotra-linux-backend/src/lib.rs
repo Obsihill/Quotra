@@ -4,6 +4,7 @@ pub use forecast::Forecast;
 mod credit;
 mod codex_bound;
 mod claude_bound;
+mod claude_desktop;
 mod key_bound;
 mod secret;
 
@@ -126,6 +127,19 @@ fn live_bound_rows(coordinator: &Coordinator, codex: &codex_bound::BoundCodex, c
             row.primary = None; row.secondary = None;
             row.primary_reset = None; row.secondary_reset = None;
             row.status = if state.error.is_some() { "조회 오류" } else { "조회 중 또는 값 만료" }.into();
+        }
+        if row.id == "claude" && state.note.starts_with("quotra-desktop-observation-") {
+            if let Some(at) = state.updated_at.filter(|_| row.primary.is_some()) {
+                let age = (Utc::now() - at).num_milliseconds();
+                if !(0..claude_desktop::MAX_AGE_MS).contains(&age) {
+                    row.primary = None;
+                    row.secondary = None;
+                    row.status = "조회 중 또는 값 만료".into();
+                } else {
+                    row.status = if age < 60000 { "Desktop · 방금".into() }
+                        else { format!("Desktop · {}분 전", age/60000) };
+                }
+            }
         }
         let checked = checked.and_then(|(command, opencode)| match state.catalog.id.as_str() { "commandcode" => Some(command), "opencode-go" => Some(opencode), _ => None });
         if checked.is_some_and(|source| !source.visible(&state.note)) && (row.primary.is_some() || row.secondary.is_some()) {
