@@ -445,7 +445,55 @@ fn install_row(bar: &GtkBox, row: &Row, demo: bool, dark: Rc<Cell<bool>>, scroll
 const OPENAI_BILLING_URI: &str = "https://platform.openai.com/settings/organization/billing/overview";
 type Launcher = Rc<dyn Fn(&str) -> Result<(), String>>;
 
+// One slot per bar, shared by hover, click, refresh and the context menu.
+// Weak references keep a removed provider from retaining its widget tree.
+struct ActivePopup {
+    pop: glib::WeakRef<Popover>,
+    reset: Rc<dyn Fn()>,
+}
+
+#[derive(Clone, Default)]
+struct PopupGroup(Rc<RefCell<Option<ActivePopup>>>);
+
+impl PopupGroup {
+    fn register(&self, pop: &Popover, reset: impl Fn() + 'static) {
+        let active = self.0.clone();
+        let reset: Rc<dyn Fn()> = Rc::new(reset);
+        pop.connect_show(move |next| {
+            let old = active.replace(Some(ActivePopup {
+                pop: next.downgrade(),
+                reset: reset.clone(),
+            }));
+            if let Some(old) = old {
+                if let Some(previous) = old.pop.upgrade().filter(|p| p != next) {
+                    // Cancel any scheduled refresh restore before GTK emits closed.
+                    (old.reset)();
+                    previous.set_visible(false);
+                }
+            }
+        });
+    }
+
+    fn register_row(&self, row: &RowView) {
+        let locked = row.locked.clone();
+        let deadline = row.restore_until.clone();
+        let inside = row.in_button.clone();
+        let tip = row.in_pop.clone();
+        let stack = row.detail.stack.downgrade();
+        self.register(&row.pop, move || {
+            deadline.set(None);
+            locked.set(false);
+            inside.set(false);
+            tip.set(false);
+            if let Some(stack) = stack.upgrade() {
+                stack.set_visible_child_name("detail");
+            }
+        });
+    }
+}
+
 struct BarView {
+    popups: PopupGroup,
     scroll: ScrolledWindow,
     handle: Label,
     demo_label: Option<Label>,
@@ -473,7 +521,11 @@ impl BarView {
         for row in rows {
             let mut view = if let Some(index) = old.iter().position(|v| v.id == row.id) {
                 old.remove(index)
-            } else { install_row(&self.rows_box, row, self.demo, self.dark.clone(), &self.scroll) };
+            } else {
+                let view = install_row(&self.rows_box, row, self.demo, self.dark.clone(), &self.scroll);
+                self.popups.register_row(&view);
+                view
+            };
             view.update(row, self.demo, true);
             if view.button.prev_sibling() != previous.as_ref().map(|p| p.clone().upcast::<gtk::Widget>()) {
                 self.rows_box.reorder_child_after(&view.button, previous.as_ref());
@@ -574,7 +626,7 @@ fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &Applicatio
     }); }
     { let mut s=shell.borrow_mut(); s.pin=Some(pin.downgrade()); s.pin_icon=Some(icon.downgrade()); }
     bar.append(&pin); refresh_pin(&shell);
-    BarView { scroll, handle, demo_label, pin, rows_box, rows: Vec::new(), credit: credit_button, credit_value, empty, demo, dark }
+    BarView { popups: PopupGroup::default(), scroll, handle, demo_label, pin, rows_box, rows: Vec::new(), credit: credit_button, credit_value, empty, demo, dark }
 }
 
 fn position_opt_in() -> bool {
@@ -786,6 +838,7 @@ fn build_ui(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool) {
 // A GTK popover has its own X11 surface. KWin can minimize the parent
 // without unmapping the GTK widget, so handle both paths.
 fn follow_parent(window: &ApplicationWindow, view: &Rc<RefCell<BarView>>, menu: &Popover) {
+    view.borrow().popups.register(menu, || {});
     let view = Rc::downgrade(view);
     let menu = menu.downgrade();
     let dismiss = move || {
@@ -944,6 +997,48 @@ mod tests {
             window.unminimize(); window.present(); pump();
             assert!(!row.pop.is_mapped());
         }
+        menu.unparent();
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn exclusive_popups() {
+        gtk::init().unwrap();
+        let window = ApplicationWindow::builder().title("Quotra popup test").decorated(false).build();
+        let bar = GtkBox::new(Orientation::Horizontal, 0);
+        bar.set_can_target(false); // Drive synthetic clicks without hover from the desktop pointer.
+        window.set_child(Some(&bar));
+        let menu = Popover::new();
+        menu.set_child(Some(&Label::new(Some("Menu"))));
+        menu.set_parent(&bar);
+        let view = Rc::new(RefCell::new(build_bar(&bar, true, Rc::new(Cell::new(true)),
+            &window, Rc::new(RefCell::new(ShellState::default())), Rc::new(|_| Ok(())))));
+        follow_parent(&window, &view, &menu);
+        let rows = Backend::start(Mode::Demo).unwrap().snapshot();
+        view.borrow_mut().update(&rows, &None);
+        window.present();
+        pump();
+        view.borrow().rows[0].button.emit_clicked();
+        pump();
+        assert!(view.borrow().rows[0].pop.is_mapped());
+        view.borrow_mut().update(&rows, &None);
+        let v = view.borrow();
+        let (a, b) = (&v.rows[0], &v.rows[1]);
+        a.pop.popdown(); // queue the old refresh callback
+        b.pop.popup(); // same path as pointer enter
+        pump();
+        assert!(!a.pop.is_mapped() && !a.locked.get() && a.restore_until.get().is_none());
+        assert!(b.pop.is_mapped());
+        b.button.emit_clicked();
+        a.button.emit_clicked();
+        pump();
+        assert!(a.pop.is_mapped() && a.locked.get());
+        assert!(!b.pop.is_mapped() && !b.locked.get());
+        menu.popup();
+        pump();
+        assert!(menu.is_mapped() && !a.pop.is_mapped() && !a.locked.get());
+        menu.popdown();
         menu.unparent();
         window.close();
     }
