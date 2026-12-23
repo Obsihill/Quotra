@@ -61,7 +61,13 @@ fn file_switch_is_hidden_on_next_snapshot_without_waiting_for_provider_poll() {
     let http = Arc::new(Http::new());
     let source = f.source(http.clone()); let mut c = coordinator(source.clone()); let rx = c.subscribe();
     refresh(&c, &rx);
+    let mut prior = project(&c.state().providers[0]);
+    prior.primary = Some(0.91);
+    let observation = &c.state().providers[0];
+    let earlier = observation.updated_at.unwrap() - chrono::Duration::seconds(60);
+    assert_eq!(source.forecast(&observation.note, &prior, earlier), Forecast::Collecting);
     let first = row(&c, &source); approx(first.primary, 0.9);
+    assert!(matches!(first.forecast, Forecast::Estimate { rate, .. } if (rate - 60.).abs() < 0.001));
     assert!(!format!("{first:?}").contains("synthetic"));
     assert!(c.state().providers[0].history_key.is_none() && c.state().last_sample_at.is_none());
     f.write("b");
@@ -73,6 +79,7 @@ fn file_switch_is_hidden_on_next_snapshot_without_waiting_for_provider_poll() {
     // clear_values emitted one state change and queued a new request.
     rx.recv_timeout(Duration::from_secs(5)).unwrap(); c.tick(); rx.recv_timeout(Duration::from_secs(5)).unwrap();
     approx(row(&c, &source).primary, 0.6);
+    assert_eq!(row(&c, &source).forecast, Forecast::Collecting);
     c.shutdown();
 }
 

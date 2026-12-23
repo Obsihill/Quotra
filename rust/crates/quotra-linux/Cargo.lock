@@ -1267,6 +1267,7 @@ dependencies = [
  "quotra-app-core",
  "quotra-claude",
  "quotra-claude-source",
+ "quotra-core",
  "quotra-provider-sources",
  "quotra-providers",
  "quotra-runtime",

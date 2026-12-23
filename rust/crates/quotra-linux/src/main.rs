@@ -5,7 +5,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, GestureClick, Label, Orientation, Popover, ProgressBar, ScrolledWindow};
-use quotra_linux_backend::{Backend, Mode, Row};
+use quotra_linux_backend::{Backend, Forecast, Mode, Row};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -179,7 +179,7 @@ fn battery(value: Rc<Cell<Option<f64>>>, dark: Rc<Cell<bool>>) -> DrawingArea {
 fn connection_help(id: &str) -> Option<&'static str> {
     match id {
         "codex" => Some("Codex의 ChatGPT 로그인을 제공자 도구에서 설정하세요. CODEX_HOME을 절대 경로로 지정해도 HOME이 설정되어 있어야 합니다. 상대 CODEX_HOME은 현재 작업 디렉터리가 아닌 HOME을 기준으로 해석합니다. 설정이 없거나 비어 있으면 HOME의 .codex를 사용합니다. Linux 백엔드는 해당 디렉터리의 auth.json만 읽습니다. access token과 account ID가 필요하며 auth_mode가 있으면 chatgpt여야 합니다.\n\n키링 전용 또는 app-server 전용 로그인은 지원하지 않습니다. 파일이 없거나 읽을 수 없고, 형식이 잘못되었거나 지원되지 않으면 조회할 수 없습니다. 로그인 방법은 제공자의 공식 문서를 확인하세요."),
-        "claude" => Some("Claude Code 로그인을 제공자 도구에서 설정하세요. CLAUDE_CONFIG_DIR을 절대 경로로 지정해도 HOME이 절대 경로로 설정되어 있어야 합니다. 상대 CLAUDE_CONFIG_DIR은 현재 작업 디렉터리가 아닌 HOME을 기준으로 해석합니다. Linux 백엔드는 CLAUDE_CONFIG_DIR(비어 있으면 HOME의 .claude)의 .credentials.json에서 발견한 OAuth 자격 증명만 사용합니다. 지정한 디렉터리가 없거나 잘못되면 기본 경로로 대체하지 않습니다.\n\n만료, 거부 또는 권한 범위 부족 시 사용량을 표시할 수 없습니다. Quotra는 토큰을 갱신하지 않습니다. 로그인 방법은 제공자의 공식 문서를 확인하세요.\n\nstatusline 표본이나 CLI/데스크톱 대체 조회는 사용하지 않습니다. 파일 일치는 표본의 생산 세션이나 계정을 증명하지 못합니다."),
+        "claude" => Some("Claude Desktop의 최근 30분 내 사용량 기록을 우선 표시합니다. Desktop에서 설정 → 사용량을 열면 갱신에 도움이 됩니다. 기록에는 초기화 시각이 없습니다.\n\n기록을 사용할 수 없으면 Claude Code OAuth로 조회합니다. HOME이 절대 경로여야 하며 CLAUDE_CONFIG_DIR이 없으면 ~/.claude/.credentials.json을 사용합니다. 상대 경로는 현재 작업 디렉터리가 아닌 HOME 기준입니다.\n\nstatusline은 읽지 않습니다. 로컬 기록은 현재 계정과의 일치를 증명하지 못합니다."),
         "commandcode" => Some("데스크톱 D-Bus 세션에서 이미 실행 중이고 잠금 해제된 Secret Service가 필요합니다. DH 암호화 세션을 지원해야 하며 Quotra는 서비스를 시작하거나 잠금을 해제하지 않습니다. /usr/bin/python3, PyGObject와 libsecret GI도 필요합니다 (Ubuntu: python3-gi, gir1.2-secret-1).\n\n암호 관리자에서 속성 application=quotra-linux, provider=commandcode인 항목 하나를 만들고 비밀 값에 API 키를 입력하세요. 중복 항목은 제거해야 합니다. 또는 터미널에서 아래 오픈소스 secret-tool을 실행하고 대화형 프롬프트에만 키를 입력하세요.\n\nsecret-tool store --label='Quotra Command Code' application quotra-linux provider commandcode\n\n키를 명령 인자나 로그에 넣지 마세요. 변경 후 새로고침하세요."),
         "opencode-go" => Some("데스크톱 D-Bus 세션에서 이미 실행 중이고 잠금 해제된 Secret Service가 필요합니다. DH 암호화 세션을 지원해야 하며 Quotra는 서비스를 시작하거나 잠금을 해제하지 않습니다. /usr/bin/python3, PyGObject와 libsecret GI도 필요합니다 (Ubuntu: python3-gi, gir1.2-secret-1).\n\n암호 관리자에서 속성 application=quotra-linux, provider=opencode-go인 항목 하나를 만들고 비밀 값에 API 키를 입력하세요. 중복 항목은 제거해야 합니다. 또는 터미널에서 아래 오픈소스 secret-tool을 실행하고 대화형 프롬프트에만 키를 입력하세요.\n\nsecret-tool store --label='Quotra OpenCode Go' application quotra-linux provider opencode-go\n\n키를 명령 인자나 로그에 넣지 마세요. 변경 후 새로고침하세요."),
         _ => None,
@@ -198,7 +198,24 @@ fn help_status(status: &str, demo: bool) -> &'static str {
         "조회 중 또는 값 만료" => "상태: 조회 중 또는 값 만료",
         "조회 중" => "상태: 조회 중",
         "연결됨" => "상태: 연결됨",
+        _ if status.starts_with("Desktop · ") => "상태: Claude Desktop 기록",
         _ => "상태: 알 수 없음",
+    }
+}
+fn forecast_text(value: Forecast) -> (String, String) {
+    let dash = "—".to_string();
+    match value {
+        Forecast::Unavailable => (dash.clone(), dash),
+        Forecast::Collecting => ("측정 중".into(), dash),
+        Forecast::Idle => ("소모 속도 낮음".into(), dash),
+        Forecast::Estimate { minutes, rate, .. } => {
+            let time = [(minutes / 1440, "일"), (minutes / 60 % 24, "시간"), (minutes % 60, "분")]
+                .into_iter().filter(|(v,_)| *v > 0)
+                .map(|(v,unit)| format!("{v}{unit}")).collect::<Vec<_>>().join(" ");
+            let speed = if rate.fract().abs() < 0.05 { format!("{rate:.0}%p/h") }
+                        else { format!("{rate:.1}%p/h") };
+            (format!("약 {time}"), speed)
+        }
     }
 }
 struct DetailWindow { title: Label, value: Label, progress: ProgressBar }
@@ -211,6 +228,8 @@ struct DetailView {
     title: Label,
     status: Label,
     windows: Vec<DetailWindow>,
+    eta: Label,
+    speed: Label,
     reset: Label,
     reset_at: Rc<Cell<Option<i64>>>,
 }
@@ -233,13 +252,15 @@ impl DetailView {
             windows.push(DetailWindow { title, value, progress });
         }
         root.append(&gtk::Separator::new(Orientation::Horizontal));
-        let mut reset=None;
-        for name in ["예상 소진까지", "쿼터 초기화", "현재 소모 속도"] {
-            let line=pair(name,"—","muted","detail-value"); line.set_margin_top(3);
-            if name == "쿼터 초기화" { reset=Some(line.last_child().unwrap().downcast::<Label>().unwrap()); }
+        let metric = |name: &str| {
+            let line = pair(name,"—","muted","detail-value");
+            line.set_margin_top(3);
             root.append(&line);
-        }
-        let reset=reset.unwrap();
+            line.last_child().unwrap().downcast::<Label>().unwrap()
+        };
+        let eta = metric("예상 소진까지");
+        let reset = metric("쿼터 초기화");
+        let speed = metric("현재 소모 속도");
         let reset_at=Rc::new(Cell::new(None));
         { let weak=reset.downgrade(); let reset_at=reset_at.clone();
           glib::timeout_add_local(Duration::from_secs(30), move || {
@@ -271,13 +292,13 @@ impl DetailView {
             help_button=Some(open); help_back=Some(back); status_help=Some(status_label);
         }
         stack.add_named(&main,Some("detail")); stack.set_visible_child_name("detail"); root.append(&stack);
-        let view=Self { root, stack, help_button, help_back, help_status: status_help, title, status, windows, reset, reset_at };
+        let view=Self { root, stack, help_button, help_back, help_status: status_help, title, status, windows, eta, speed, reset, reset_at };
         view.update(row,demo); view
     }
     fn update(&self, row: &Row, demo: bool) {
         if let Some(status)=&self.help_status { status.set_text(help_status(&row.status,demo)); }
         self.title.set_text(&row.name);
-        self.status.set_text(&if demo { format!("예시 · {}",row.status) } else { row.status.clone() });
+        self.status.set_text(&if matches!(row.forecast, Forecast::Estimate { resets_first:true, .. }) { format!("초기화 우선 · {}",row.status) } else if demo { format!("예시 · {}",row.status) } else { row.status.clone() });
         for label in [&self.title,&self.status] {
             if label.ellipsize()!=gtk::pango::EllipsizeMode::None { label.set_tooltip_text(Some(&label.text())); }
         }
@@ -289,7 +310,9 @@ impl DetailView {
             widgets.title.set_text(&window_label(title)); widgets.value.set_text(&percent(value));
             widgets.progress.set_fraction(valid(value).unwrap_or(0.0)); set_level(&widgets.progress,value);
         }
-        // Rates and forecasts are not exposed by the backend.
+        let (eta,speed) = forecast_text(row.forecast);
+        self.eta.set_text(&eta);
+        self.speed.set_text(&speed);
         let at=if short_is_primary(row) { row.primary_reset } else if valid(row.secondary).is_some() { row.secondary_reset } else { row.primary_reset };
         self.reset_at.set(at); self.reset.set_text(&reset_text(at,now()));
         if self.reset.ellipsize()!=gtk::pango::EllipsizeMode::None { self.reset.set_tooltip_text(Some(&self.reset.text())); }
@@ -306,6 +329,8 @@ struct RowView {
     pop: Popover,
     detail: DetailView,
     locked: Rc<Cell<bool>>,
+    in_button: Rc<Cell<bool>>,
+    in_pop: Rc<Cell<bool>>,
     restore_until: Rc<Cell<Option<Instant>>>,
     scroll_handler: Option<(gtk::Adjustment, glib::SignalHandlerId)>,
 }
@@ -321,6 +346,12 @@ impl RowView {
             self.value.set_text(&percent(remaining(row)));
             set_level(&self.value,remaining(row));
             self.charge.set(remaining(row));
+            if self.charge.get().is_none() {
+                self.restore_until.set(None);
+                self.locked.set(false);
+                self.pop.popdown();
+            }
+            self.button.set_visible(self.charge.get().is_some());
             self.battery.queue_draw();
             self.detail.update(row,demo);
             self.row = row.clone();
@@ -333,6 +364,7 @@ fn install_row(bar: &GtkBox, row: &Row, demo: bool, dark: Rc<Cell<bool>>, scroll
     let content = GtkBox::new(Orientation::Horizontal, 9); content.append(&name);
     let charge = Rc::new(Cell::new(remaining(row)));
     let battery = battery(charge.clone(),dark); content.append(&battery);
+    button.set_visible(charge.get().is_some());
     let value = label(&percent(remaining(row)),"percent"); value.add_css_class(level(remaining(row))); content.append(&value);
     button.set_child(Some(&content));
     let pop = Popover::new(); pop.set_autohide(false); pop.set_has_arrow(false); pop.set_position(gtk::PositionType::Bottom);
@@ -407,13 +439,61 @@ fn install_row(bar: &GtkBox, row: &Row, demo: bool, dark: Rc<Cell<bool>>, scroll
         })
     };
     bar.append(&button);
-    RowView { id: row.id.clone(), row: row.clone(), button, name, value, charge, battery, pop, detail, locked, restore_until, scroll_handler: Some((adjustment,scroll_handler)) }
+    RowView { id: row.id.clone(), row: row.clone(), button, name, value, charge, battery, pop, detail, locked, in_button, in_pop, restore_until, scroll_handler: Some((adjustment,scroll_handler)) }
 }
 
 const OPENAI_BILLING_URI: &str = "https://platform.openai.com/settings/organization/billing/overview";
 type Launcher = Rc<dyn Fn(&str) -> Result<(), String>>;
 
+// One slot per bar, shared by hover, click, refresh and the context menu.
+// Weak references keep a removed provider from retaining its widget tree.
+struct ActivePopup {
+    pop: glib::WeakRef<Popover>,
+    reset: Rc<dyn Fn()>,
+}
+
+#[derive(Clone, Default)]
+struct PopupGroup(Rc<RefCell<Option<ActivePopup>>>);
+
+impl PopupGroup {
+    fn register(&self, pop: &Popover, reset: impl Fn() + 'static) {
+        let active = self.0.clone();
+        let reset: Rc<dyn Fn()> = Rc::new(reset);
+        pop.connect_show(move |next| {
+            let old = active.replace(Some(ActivePopup {
+                pop: next.downgrade(),
+                reset: reset.clone(),
+            }));
+            if let Some(old) = old {
+                if let Some(previous) = old.pop.upgrade().filter(|p| p != next) {
+                    // Cancel any scheduled refresh restore before GTK emits closed.
+                    (old.reset)();
+                    previous.set_visible(false);
+                }
+            }
+        });
+    }
+
+    fn register_row(&self, row: &RowView) {
+        let locked = row.locked.clone();
+        let deadline = row.restore_until.clone();
+        let inside = row.in_button.clone();
+        let tip = row.in_pop.clone();
+        let stack = row.detail.stack.downgrade();
+        self.register(&row.pop, move || {
+            deadline.set(None);
+            locked.set(false);
+            inside.set(false);
+            tip.set(false);
+            if let Some(stack) = stack.upgrade() {
+                stack.set_visible_child_name("detail");
+            }
+        });
+    }
+}
+
 struct BarView {
+    popups: PopupGroup,
     scroll: ScrolledWindow,
     handle: Label,
     demo_label: Option<Label>,
@@ -441,7 +521,11 @@ impl BarView {
         for row in rows {
             let mut view = if let Some(index) = old.iter().position(|v| v.id == row.id) {
                 old.remove(index)
-            } else { install_row(&self.rows_box, row, self.demo, self.dark.clone(), &self.scroll) };
+            } else {
+                let view = install_row(&self.rows_box, row, self.demo, self.dark.clone(), &self.scroll);
+                self.popups.register_row(&view);
+                view
+            };
             view.update(row, self.demo, true);
             if view.button.prev_sibling() != previous.as_ref().map(|p| p.clone().upcast::<gtk::Widget>()) {
                 self.rows_box.reorder_child_after(&view.button, previous.as_ref());
@@ -457,7 +541,7 @@ impl BarView {
 }
 fn fingerprint(rows: &[Row], credit: &Option<String>, dark: bool) -> String {
     let mut s = format!("{:?}|{dark}", credit);
-    for r in rows { s.push_str(&format!("|{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}", r.id,r.name,r.primary_label,r.secondary_label,r.primary,r.secondary,r.primary_reset,r.secondary_reset,r.status)); }
+    for r in rows { s.push_str(&format!("{:?}",r.forecast)); s.push_str(&format!("|{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}", r.id,r.name,r.primary_label,r.secondary_label,r.primary,r.secondary,r.primary_reset,r.secondary_reset,r.status)); }
     s
 }
 fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &ApplicationWindow, shell: Shell, launcher: Launcher) -> BarView {
@@ -484,7 +568,7 @@ fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &Applicatio
           let start=origin.take();
           if let Some(start)=start.filter(|_| position_opt_in()) {
               let weak=weak.clone(); let shell=shell.clone();
-              glib::timeout_add_local_once(Duration::from_millis(500),move || {
+              glib::timeout_add_local_once(Duration::from_millis(120),move || {
                   if let Some(window)=weak.upgrade() { save_drag_position(&window,&shell,start); }
               });
           }
@@ -542,13 +626,12 @@ fn build_bar(bar: &GtkBox, demo: bool, dark: Rc<Cell<bool>>, window: &Applicatio
     }); }
     { let mut s=shell.borrow_mut(); s.pin=Some(pin.downgrade()); s.pin_icon=Some(icon.downgrade()); }
     bar.append(&pin); refresh_pin(&shell);
-    BarView { scroll, handle, demo_label, pin, rows_box, rows: Vec::new(), credit: credit_button, credit_value, empty, demo, dark }
+    BarView { popups: PopupGroup::default(), scroll, handle, demo_label, pin, rows_box, rows: Vec::new(), credit: credit_button, credit_value, empty, demo, dark }
 }
 
 fn position_opt_in() -> bool {
-    std::env::var("QUOTRA_SAVE_POSITION").as_deref()==Ok("1") &&
-        std::env::var_os("WAYLAND_DISPLAY").is_none() &&
-        !std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s.eq_ignore_ascii_case("wayland"))
+    // Only the X11 shell (including XWayland) calls the position APIs.
+    std::env::var("QUOTRA_SAVE_POSITION").as_deref()!=Ok("0")
 }
 type Rect=(i32,i32,i32,i32);
 fn monitor_topology(window: &ApplicationWindow) -> Option<Vec<Rect>> {
@@ -693,6 +776,12 @@ fn shell_tick(window: &ApplicationWindow, bar: &GtkBox, shell: &Shell) {
             if !s.x11.as_ref().unwrap().hotkey { eprintln!("Global shortcut unavailable; auto-hide disabled to keep the bar reachable."); }
         } else { eprintln!("Non-X11 display: global shortcut, X11 movement and always-on-top are unavailable."); }
     }
+    if s.x11.is_some() && !s.restore_position_checked && window.width()>0 && window.height()>0 {
+        s.restore_position_checked=true;
+        drop(s);
+        restore_saved_position(window,shell);
+        s=shell.borrow_mut();
+    }
     let Some(x)=s.x11.as_ref() else { drop(s); refresh_pin(shell); return; };
     let above=(x.supports_above && window.is_mapped()).then(|| x.above());
     let key=x.hotkey && x.hotkey_pressed();
@@ -746,6 +835,41 @@ fn build_ui(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool) {
     let launcher: Launcher = Rc::new(|uri| gtk::gio::AppInfo::launch_default_for_uri(uri, None::<&gtk::gio::AppLaunchContext>).map_err(|e| e.to_string()));
     build_ui_with_launcher(app,backend,demo,launcher);
 }
+// A GTK popover has its own X11 surface. KWin can minimize the parent
+// without unmapping the GTK widget, so handle both paths.
+fn follow_parent(window: &ApplicationWindow, view: &Rc<RefCell<BarView>>, menu: &Popover) {
+    view.borrow().popups.register(menu, || {});
+    let view = Rc::downgrade(view);
+    let menu = menu.downgrade();
+    let dismiss = move || {
+        if let Some(view) = view.upgrade() {
+            for row in &view.borrow().rows {
+                row.restore_until.set(None);
+                row.locked.set(false);
+                row.in_button.set(false);
+                row.in_pop.set(false);
+                row.pop.set_visible(false);
+                row.detail.stack.set_visible_child_name("detail");
+            }
+        }
+        if let Some(menu) = menu.upgrade() { menu.set_visible(false); }
+    };
+    let on_unmap = dismiss.clone();
+    window.connect_unmap(move |_| on_unmap());
+    window.connect_realize(move |window| {
+        if let Some(surface) = window.surface().and_then(|s| s.downcast::<gdk::Toplevel>().ok()) {
+            let dismiss = dismiss.clone();
+            surface.connect_state_notify(move |top| {
+                if top.state().contains(gdk::ToplevelState::MINIMIZED) { dismiss(); }
+            });
+        }
+    });
+}
+
+fn autostart_label(enabled: bool) -> &'static str {
+    if enabled { "Linux 로그인 시 자동 실행: 켜짐" } else { "Linux 로그인 시 자동 실행: 꺼짐" }
+}
+
 fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool, launcher: Launcher) {
     let css = gtk::CssProvider::new(); css.load_from_data(CSS);
     if let Some(display)=gdk::Display::default() { gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION); }
@@ -763,12 +887,12 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
     let feedback=label("", "muted"); feedback.set_wrap(true); feedback.set_xalign(0.0); feedback.set_margin_start(8); menu_box.append(&feedback);
     { let mut s=shell.borrow_mut(); s.tray_status=Some(tray_status.downgrade()); s.menu_feedback=Some(feedback.downgrade()); }
     let theme=Button::with_label("밝은 / 어두운 테마"); let refresh=Button::with_label("새로고침"); let quit=Button::with_label("종료");
-    let autostart=Button::with_label(if settings::autostart_enabled(demo) { "로그인 시 시작: 켜짐" } else { "로그인 시 시작: 꺼짐" });
+    let autostart=Button::with_label(autostart_label(settings::autostart_enabled(demo)));
     menu_box.append(&theme); menu_box.append(&autostart); menu_box.append(&refresh); menu_box.append(&quit); menu.set_child(Some(&menu_box));
     { let bar=bar.clone(); let dark=dark.clone(); let feedback=feedback.clone(); theme.connect_clicked(move |_| { let d=!dark.get(); dark.set(d); if d {bar.remove_css_class("light");} else {bar.add_css_class("light");} match settings::set_dark(d) {Ok(())=>feedback.set_text("테마 저장됨"),Err(e)=>feedback.set_text(&format!("테마 저장 실패: {e}"))}; }); }
     { let feedback=feedback.clone(); autostart.connect_clicked(move |button| { let enable=!settings::autostart_enabled(demo); match settings::set_autostart(enable,demo) {
-        Ok(()) => { button.set_label(if enable { "로그인 시 시작: 켜짐" } else { "로그인 시 시작: 꺼짐" }); feedback.set_text("자동 시작 설정 저장됨"); },
-        Err(e) => feedback.set_text(&format!("자동 시작 설정 실패: {e}")),
+        Ok(()) => { button.set_label(autostart_label(enable)); feedback.set_text("자동 실행 설정 저장됨"); },
+        Err(e) => feedback.set_text(&format!("자동 실행 설정 실패: {e}")),
     } }); }
     // Preserve the focused control across menu refresh: otherwise GTK may
     // focus the first (credit) button and scroll a locked detail off-screen.
@@ -821,16 +945,18 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
           }
       });
     }
-    let mut view=build_bar(&bar,demo,dark.clone(),&window,shell.clone(),launcher);
+    let view=Rc::new(RefCell::new(build_bar(&bar,demo,dark.clone(),&window,shell.clone(),launcher)));
+    follow_parent(&window, &view, &menu);
     let last=Rc::new(RefCell::new(String::new()));
     let fit_window=window.clone();
     let update = move || {
         let (rows,credit) = { let backend=backend.borrow(); (backend.snapshot(),backend.credit()) };
         let key=fingerprint(&rows,&credit,dark.get());
+        let mut view=view.borrow_mut();
         if *last.borrow()!=key { view.update(&rows,&credit); *last.borrow_mut()=key; }
         fit_bar(&fit_window,&view,&shell);
     };
-    let mut update=update;
+
     update(); window.present();
     glib::timeout_add_local(Duration::from_secs(1), move || { update(); glib::ControlFlow::Continue });
 }
@@ -838,13 +964,108 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] #[ignore]
+    fn pinned_popup_follows_parent() {
+        gtk::init().unwrap();
+        let window=ApplicationWindow::builder().title("Quotra popup test").decorated(false).build();
+        let bar=GtkBox::new(Orientation::Horizontal,0);
+        window.set_child(Some(&bar));
+        let menu=Popover::new();
+        menu.set_parent(&bar);
+        let view=Rc::new(RefCell::new(build_bar(&bar,true,Rc::new(Cell::new(true)),&window,
+            Rc::new(RefCell::new(ShellState::default())), Rc::new(|_|Ok(())))));
+        follow_parent(&window,&view,&menu);
+        let rows=Backend::start(Mode::Demo).unwrap().snapshot();
+        view.borrow_mut().update(&rows,&None);
+        window.present(); pump();
+        for minimize in [true,false] {
+            let v=view.borrow();
+            let row=&v.rows[0];
+            row.button.emit_clicked(); pump();
+            assert!(row.locked.get() && row.pop.is_mapped());
+            row.restore_until.set(Some(Instant::now()+Duration::from_secs(1)));
+            if minimize && std::env::var_os("QUOTRA_TEST_KWIN_HIDE").is_some() {
+                for _ in 0..12 {
+                    pump();
+                    if window.surface().unwrap().downcast::<gdk::Toplevel>().unwrap().state().contains(gdk::ToplevelState::MINIMIZED) {break;}
+                }
+                assert!(window.surface().unwrap().downcast::<gdk::Toplevel>().unwrap().state().contains(gdk::ToplevelState::MINIMIZED));
+            } else if minimize {window.minimize();} else {window.set_visible(false);}
+            pump(); pump();
+            assert!(!row.pop.is_mapped() && !row.pop.get_visible());
+            assert!(!row.locked.get() && row.restore_until.get().is_none());
+            window.unminimize(); window.present(); pump();
+            assert!(!row.pop.is_mapped());
+        }
+        menu.unparent();
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn exclusive_popups() {
+        gtk::init().unwrap();
+        let window = ApplicationWindow::builder().title("Quotra popup test").decorated(false).build();
+        let bar = GtkBox::new(Orientation::Horizontal, 0);
+        bar.set_can_target(false); // Drive synthetic clicks without hover from the desktop pointer.
+        window.set_child(Some(&bar));
+        let menu = Popover::new();
+        menu.set_child(Some(&Label::new(Some("Menu"))));
+        menu.set_parent(&bar);
+        let view = Rc::new(RefCell::new(build_bar(&bar, true, Rc::new(Cell::new(true)),
+            &window, Rc::new(RefCell::new(ShellState::default())), Rc::new(|_| Ok(())))));
+        follow_parent(&window, &view, &menu);
+        let rows = Backend::start(Mode::Demo).unwrap().snapshot();
+        view.borrow_mut().update(&rows, &None);
+        window.present();
+        pump();
+        view.borrow().rows[0].button.emit_clicked();
+        pump();
+        assert!(view.borrow().rows[0].pop.is_mapped());
+        view.borrow_mut().update(&rows, &None);
+        let v = view.borrow();
+        let (a, b) = (&v.rows[0], &v.rows[1]);
+        a.pop.popdown(); // queue the old refresh callback
+        b.pop.popup(); // same path as pointer enter
+        pump();
+        assert!(!a.pop.is_mapped() && !a.locked.get() && a.restore_until.get().is_none());
+        assert!(b.pop.is_mapped());
+        b.button.emit_clicked();
+        a.button.emit_clicked();
+        pump();
+        assert!(a.pop.is_mapped() && a.locked.get());
+        assert!(!b.pop.is_mapped() && !b.locked.get());
+        menu.popup();
+        pump();
+        assert!(menu.is_mapped() && !a.pop.is_mapped() && !a.locked.get());
+        menu.popdown();
+        menu.unparent();
+        window.close();
+    }
+
+    #[test] #[ignore] fn provider_visibility() {
+        gtk::init().unwrap();
+        let mut row=Row{forecast:Forecast::Unavailable,id:"codex".into(),name:"Test".into(),primary_label:"".into(),secondary_label:"".into(),primary:None,secondary:None,primary_reset:None,secondary_reset:None,status:String::new()};
+        let container=GtkBox::new(Orientation::Horizontal,0);
+        let mut view=install_row(&container,&row,true,Rc::new(Cell::new(false)),&ScrolledWindow::new());
+        assert!(!view.button.get_visible());
+        for v in [Some(0.0),None,Some(0.4),Some(f64::NAN),Some(1.0)] { row.primary=v; view.update(&row,true,false); assert_eq!(view.button.get_visible(),valid(v).is_some()); }
+    }
+    #[test]
+    fn windows_forecast_labels() {
+        let estimate = |minutes,rate| forecast_text(Forecast::Estimate {minutes,rate,resets_first:false});
+        assert_eq!(estimate(191,27.),("약 3시간 11분".into(),"27%p/h".into()));
+        assert_eq!(estimate(8,37.5),("약 8분".into(),"37.5%p/h".into()));
+        assert_eq!(forecast_text(Forecast::Collecting).0,"측정 중");
+        assert_eq!(forecast_text(Forecast::Idle).0,"소모 속도 낮음");
+    }
     #[test] fn values_are_remaining_not_used() { assert_eq!(percent(Some(0.86)),"86%"); assert_eq!(percent(Some(1.2)),"100%"); assert_eq!(percent(Some(-1.0)),"0%"); }
     #[test] fn window_labels_explicitly_say_remaining() { assert_eq!(window_label("세션"),"세션 잔여량"); assert_eq!(window_label("세션 잔여량"),"세션 잔여량"); }
     #[test] fn nonfinite_and_missing_are_unknown() { assert_eq!(percent(Some(f64::NAN)),"—"); assert_eq!(percent(Some(f64::INFINITY)),"—"); assert_eq!(percent(None),"—"); }
     #[test] fn threshold_boundaries() { assert_eq!(level(Some(0.0)),"empty"); assert_eq!(level(Some(0.1)),"danger"); assert_eq!(level(Some(0.2)),"warning"); assert_eq!(level(Some(0.201)),"normal"); }
     #[test] fn resets_are_safe_and_readable() { assert_eq!(reset_text(None,0),"정보 없음"); assert_eq!(reset_text(Some(0),100),"0분 후"); assert_eq!(reset_text(Some(90000),0),"1일 1시간 후"); assert_eq!(reset_text(Some(i64::MIN),i64::MAX),"0분 후"); }
     #[test] fn short_window_and_claude_primary_are_preferred() {
-        let mut row = Row { id:"codex".into(), name:"ChatGPT".into(), primary_label:"주간".into(), secondary_label:"세션".into(), primary:Some(0.92), secondary:Some(0.86), primary_reset:None, secondary_reset:None, status:String::new() };
+        let mut row = Row { forecast:Forecast::Unavailable, id:"codex".into(), name:"ChatGPT".into(), primary_label:"주간".into(), secondary_label:"세션".into(), primary:Some(0.92), secondary:Some(0.86), primary_reset:None, secondary_reset:None, status:String::new() };
         assert_eq!(remaining(&row),Some(0.86));
         row.secondary=Some(f64::NAN); assert_eq!(remaining(&row),Some(0.92));
         row.id="claude".into(); row.primary_label="5시간".into(); row.secondary=Some(0.86);
@@ -874,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_connection_help_pointer() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -891,7 +1112,8 @@ mod tests {
         // rows so disconnected/error statuses can be exercised without live I/O.
         let backend=Backend::start(Mode::Demo).unwrap();
         let mut rows=backend.snapshot();
-        for row in &mut rows { row.primary=None; row.secondary=None; row.status="등록 안 됨".into(); }
+        // Keep synthetic quotas visible while exercising each help status.
+        for row in &mut rows { row.status="등록 안 됨".into(); }
         let mut view=build_bar(&bar,false,Rc::new(Cell::new(true)),&window,shell.clone(),launcher);
         view.update(&rows,&None); fit_bar(&window,&view,&shell); window.present(); pump();
         shell_tick(&window,&bar,&shell); fit_bar(&window,&view,&shell); pump();
@@ -968,7 +1190,7 @@ mod tests {
 
     // Run explicitly in a private Xvfb/Openbox/D-Bus session; no real URI is launched.
     #[test]
-    #[ignore = "requires an isolated GTK display; see README"]
+    #[ignore = "requires an isolated GTK display; see DEVELOPMENT.md"]
     fn isolated_refresh_and_billing_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(), Ok("1"));
         gtk::init().unwrap();
@@ -1054,7 +1276,7 @@ mod tests {
     // Uses real XTest pointer events rather than emitting GTK signals. Run at
     // multiple isolated Xvfb resolutions (including one wider than the bar).
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_responsive_pointer_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(), Ok("1"));
         gtk::init().unwrap();
@@ -1138,7 +1360,7 @@ mod tests {
     // launcher. Demo refresh is a no-op in the backend, so the separate test
     // above also injects changed snapshots to verify detail continuity.
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_demo_refresh_pointer() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -1202,7 +1424,7 @@ mod tests {
         window.destroy(); backend.borrow_mut().shutdown(); pump();
     }
     #[test]
-    #[ignore = "requires an isolated Xvfb/Openbox and D-Bus session; see README"]
+    #[ignore = "requires an isolated Xvfb/Openbox and D-Bus session; see DEVELOPMENT.md"]
     fn isolated_unmapped_tray_context() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();
@@ -1230,7 +1452,7 @@ mod tests {
         window.destroy(); backend.borrow_mut().shutdown(); pump();
     }
     #[test]
-    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see README"]
+    #[ignore = "requires isolated Xvfb/Openbox and xdotool; see DEVELOPMENT.md"]
     fn isolated_context_menu_interactions() {
         assert_eq!(std::env::var("QUOTRA_TEST_ISOLATED").as_deref(),Ok("1"));
         gtk::init().unwrap();

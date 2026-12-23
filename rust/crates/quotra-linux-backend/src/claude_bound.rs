@@ -1,4 +1,4 @@
-//! OAuth-only Claude source. Statusline samples are never opened by this module.
+//! Desktop usage history with a Claude Code OAuth fallback. Statusline samples are never opened by this module.
 use crate::KEY_CHANGED;
 use quotra_claude::{
     credential_file::{CredentialPathProvider, FileCredentialSource, SystemPaths},
@@ -53,6 +53,9 @@ impl ReadFailure {
 }
 #[derive(Default)]
 struct State {
+    history: crate::forecast::History,
+    desktop_org: Option<String>,
+
     previous: Option<Observation>,
     epoch: u64,
     published: Option<(String, Instant)>,
@@ -81,12 +84,14 @@ impl State {
             .is_some_and(|old| *old != observation);
         self.previous = Some(observation);
         if changed {
+            self.history = Default::default();
             self.invalidate();
             return Err(Error::AccountChanged);
         }
         Ok(())
     }
     fn failed_read(&mut self, error: &Error) {
+        self.history = Default::default();
         self.previous = None;
         self.published = None;
         self.read_failure = match error {
@@ -124,7 +129,8 @@ impl State {
             }
             Err(_) => return Err(FetchError::Failed(UNVERIFIED_FAILURE.into())),
         };
-        let marker = format!("quotra-claude-observation-{epoch}");
+        let kind = if self.desktop_org.is_some() { "desktop" } else { "claude" };
+        let marker = format!("quotra-{kind}-observation-{epoch}");
         self.published = Some((marker.clone(), Instant::now()));
         snapshot.note = Some(marker);
         snapshot.history_key = None;
@@ -216,6 +222,13 @@ pub(crate) struct BoundClaude {
     busy: Arc<AtomicBool>,
 }
 impl BoundClaude {
+    pub(crate) fn forecast(&self, note: &str, row: &crate::Row, at: chrono::DateTime<chrono::Utc>) -> crate::Forecast {
+        let Ok(mut state) = self.state.try_lock() else { return crate::Forecast::Unavailable; };
+        if state.published.as_ref().is_some_and(|(id,time)| id==note && time.elapsed()<DISPLAY_LIFETIME) {
+            state.history.update(row, at, chrono::Utc::now())
+        } else { crate::Forecast::Unavailable }
+    }
+
     #[cfg(test)]
     pub(crate) fn unavailable_for_test() -> Self {
         Self::spawn(Box::new(|_| {
@@ -225,7 +238,7 @@ impl BoundClaude {
     }
     pub(crate) fn system() -> Result<Self, String> {
         let discover: Discover = Arc::new(|| SystemPaths.credential_path());
-        Self::spawn(Box::new(move |state| {
+        Self::spawn_with_desktop(crate::claude_desktop::path(), Box::new(move |state| {
             let credentials = MonitoredCredentials::new(discover, state);
             let transport = HttpsUsageTransport::new()
                 .map_err(|_| FetchError::NotConnected(UNAVAILABLE.into()))?;
@@ -235,7 +248,11 @@ impl BoundClaude {
             )))
         }))
     }
+    #[cfg(test)]
     fn spawn(factory: Factory) -> Result<Self, String> {
+        Self::spawn_with_desktop(None, factory)
+    }
+    fn spawn_with_desktop(path: Option<PathBuf>, factory: Factory) -> Result<Self, String> {
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = state.clone();
         let (sender, receiver) = mpsc::channel::<Job>();
@@ -250,8 +267,14 @@ impl BoundClaude {
                         .lock()
                         .ok()
                         .is_some_and(|s| s.epoch == job.epoch);
+                    let desktop = if current && !job.cancel.is_cancelled() {
+                        path.as_deref().and_then(crate::claude_desktop::read)
+                    } else { None };
+                    let org = desktop.as_ref().map(|(id, _)| id.clone());
                     let result = if !current || job.cancel.is_cancelled() {
                         Err(FetchError::NotConnected(KEY_CHANGED.into()))
+                    } else if let Some((_, snapshot)) = desktop {
+                        Ok(snapshot)
                     } else if let Some(source) = &source {
                         source.fetch(&job.cancel)
                     } else {
@@ -263,7 +286,13 @@ impl BoundClaude {
                         worker_state
                             .lock()
                             .map_err(|_| FetchError::NotConnected(UNAVAILABLE.into()))
-                            .and_then(|mut s| s.finish(job.epoch, result))
+                            .and_then(|mut s| {
+                                if s.epoch == job.epoch && s.desktop_org != org {
+                                    s.history = Default::default();
+                                    s.desktop_org = org;
+                                }
+                                s.finish(job.epoch, result)
+                            })
                     };
                     drop(job._busy);
                     let _ = job.reply.send(result);
