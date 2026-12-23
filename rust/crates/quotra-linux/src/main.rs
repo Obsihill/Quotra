@@ -812,6 +812,10 @@ fn follow_parent(window: &ApplicationWindow, view: &Rc<RefCell<BarView>>, menu: 
     });
 }
 
+fn autostart_label(enabled: bool) -> &'static str {
+    if enabled { "Linux 로그인 시 자동 실행: 켜짐" } else { "Linux 로그인 시 자동 실행: 꺼짐" }
+}
+
 fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo: bool, launcher: Launcher) {
     let css = gtk::CssProvider::new(); css.load_from_data(CSS);
     if let Some(display)=gdk::Display::default() { gtk::style_context_add_provider_for_display(&display,&css,gtk::STYLE_PROVIDER_PRIORITY_APPLICATION); }
@@ -829,12 +833,12 @@ fn build_ui_with_launcher(app: &Application, backend: Rc<RefCell<Backend>>, demo
     let feedback=label("", "muted"); feedback.set_wrap(true); feedback.set_xalign(0.0); feedback.set_margin_start(8); menu_box.append(&feedback);
     { let mut s=shell.borrow_mut(); s.tray_status=Some(tray_status.downgrade()); s.menu_feedback=Some(feedback.downgrade()); }
     let theme=Button::with_label("밝은 / 어두운 테마"); let refresh=Button::with_label("새로고침"); let quit=Button::with_label("종료");
-    let autostart=Button::with_label(if settings::autostart_enabled(demo) { "로그인 시 시작: 켜짐" } else { "로그인 시 시작: 꺼짐" });
+    let autostart=Button::with_label(autostart_label(settings::autostart_enabled(demo)));
     menu_box.append(&theme); menu_box.append(&autostart); menu_box.append(&refresh); menu_box.append(&quit); menu.set_child(Some(&menu_box));
     { let bar=bar.clone(); let dark=dark.clone(); let feedback=feedback.clone(); theme.connect_clicked(move |_| { let d=!dark.get(); dark.set(d); if d {bar.remove_css_class("light");} else {bar.add_css_class("light");} match settings::set_dark(d) {Ok(())=>feedback.set_text("테마 저장됨"),Err(e)=>feedback.set_text(&format!("테마 저장 실패: {e}"))}; }); }
     { let feedback=feedback.clone(); autostart.connect_clicked(move |button| { let enable=!settings::autostart_enabled(demo); match settings::set_autostart(enable,demo) {
-        Ok(()) => { button.set_label(if enable { "로그인 시 시작: 켜짐" } else { "로그인 시 시작: 꺼짐" }); feedback.set_text("자동 시작 설정 저장됨"); },
-        Err(e) => feedback.set_text(&format!("자동 시작 설정 실패: {e}")),
+        Ok(()) => { button.set_label(autostart_label(enable)); feedback.set_text("자동 실행 설정 저장됨"); },
+        Err(e) => feedback.set_text(&format!("자동 실행 설정 실패: {e}")),
     } }); }
     // Preserve the focused control across menu refresh: otherwise GTK may
     // focus the first (credit) button and scroll a locked detail off-screen.
